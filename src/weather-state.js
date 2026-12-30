@@ -25,9 +25,10 @@ export class WeatherState {
     const now=this.now();
     const score=([id,s])=>{
       let p=0;
-      if(id.includes('google'))p+=10000;
-      else if(id.includes('pirateweather')||id.includes('pirate_weather'))p+=8000;
-      else if(id.includes('metno')||id.includes('met_no'))p+=6000;
+      const meta=`${id} ${s.attributes?.friendly_name||''} ${s.attributes?.attribution||''}`.toLowerCase();
+      if(meta.includes('google'))p+=10000;
+      else if(meta.includes('pirateweather')||meta.includes('pirate_weather')||meta.includes('pirate weather'))p+=8000;
+      else if(meta.includes('metno')||meta.includes('met_no')||meta.includes('met.no')||meta.includes('meteorologisk'))p+=6000;
       const updated=Date.parse(s.last_updated||s.last_changed);
       const isFresh=Number.isFinite(updated)?(now-updated<1800000):true;
       if(isFresh)p+=1000;

@@ -27,3 +27,19 @@ test('disposing a pending forecast clears its deadline and cannot publish a resp
   const wx=new WeatherState(bridge,{onChange:()=>publish++});wx.update();const pending=wx.refreshForecast();wx.dispose();await pending;
   assert.equal(publish,1);assert.equal(wx.inFlight,false);assert.equal(wx.timer,null);
 });
+test('Google Weather attribution is preferred over PirateWeather and met.no regardless of entity id',async()=>{
+  const {WeatherState}=await import('../src/weather-state.js');const now=Date.now();const hass=createHassFixture('charging',{condition:'rainy',now});const stamp=new Date(now).toISOString();
+  const add=(id,state,attributes)=>{hass.states[id]={entity_id:id,state,attributes,last_changed:stamp,last_updated:stamp};};
+  add('weather.ambady','cloudy',{friendly_name:'Ambady',attribution:'Data from Google Weather',temperature:28.6,cloud_coverage:75,visibility:16,humidity:79});
+  add('weather.pirateweather','fog',{friendly_name:'PirateWeather',attribution:'Powered by Pirate Weather',temperature:26.4,cloud_coverage:52,visibility:2.72,humidity:76,wind_speed:5.5,wind_gust_speed:5.4,dew_point:21.8,pressure:1011.5,ozone:244});
+  add('weather.forecast_home','partlycloudy',{friendly_name:'Ambady',attribution:'Weather forecast from met.no, delivered by the Norwegian Meteorological Institute.',temperature:29,cloud_coverage:85.2,humidity:80,wind_speed:10.8,wind_bearing:295,pressure:1013.5,dew_point:25.2,uv_index:0});
+  const bridge=new HABridge();bridge.update(hass);const wx=new WeatherState(bridge,{now:()=>now});wx.update();
+  assert.equal(wx.snapshot().entityId,'weather.ambady');
+  assert.equal(wx.snapshot().condition,'cloudy');
+  assert.match(wx.snapshot().source,/Google Weather/);
+  delete hass.states['weather.ambady'];bridge.update(hass);wx.update();
+  assert.equal(wx.snapshot().entityId,'weather.pirateweather');
+  delete hass.states['weather.pirateweather'];bridge.update(hass);wx.update();
+  assert.equal(wx.snapshot().entityId,'weather.forecast_home');
+  wx.dispose();
+});
