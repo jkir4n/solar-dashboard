@@ -1,6 +1,6 @@
 {
   "name": "solar-dashboard",
-  "version": "0.67.0",
+  "version": "0.67.1",
   "description": "Solar monitoring dashboard for Home Assistant",
   "license": "MIT",
   "type": "module",

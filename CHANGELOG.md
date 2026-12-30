@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.67.1 (2026-12-30)
+
+### Bug Fixes
+- Restore night readability of the 3D scene
+
+
 ## v0.67.0 (2026-12-30)
 
 ### Features
