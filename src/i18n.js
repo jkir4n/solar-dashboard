@@ -1,4 +1,4 @@
-import { WEATHER_KEYS, WEATHER_LABELS, SKY_KEYS, SKY_LABELS, EXTRA_KEYS, EXTRA_LABELS } from './i18n-weather.js';
+import { WEATHER_KEYS, WEATHER_LABELS, SKY_KEYS, SKY_LABELS, EXTRA_KEYS, EXTRA_LABELS, HUD_KEYS, HUD_LABELS } from './i18n-weather.js';
 // ============ LOCALIZATION ============
 // I12: Translation map keyed by hass.language. Falls back to 'en'.
 export const L = {
@@ -609,7 +609,7 @@ export const L = {
   },
 };
 // Weather / provenance / extra UI labels (src/i18n-weather.js) merged into each locale.
-for (const [keys, labels] of [[WEATHER_KEYS, WEATHER_LABELS], [SKY_KEYS, SKY_LABELS], [EXTRA_KEYS, EXTRA_LABELS]])
+for (const [keys, labels] of [[WEATHER_KEYS, WEATHER_LABELS], [SKY_KEYS, SKY_LABELS], [EXTRA_KEYS, EXTRA_LABELS], [HUD_KEYS, HUD_LABELS]])
   for (const [lang, values] of Object.entries(labels)) keys.forEach((k, i) => { if (L[lang]) L[lang][k] = values[i]; });
 
 export function t(lang, key) {

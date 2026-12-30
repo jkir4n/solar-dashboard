@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Solar Dashboard — capture</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#f4f1ea}solar-dashboard{display:block;width:100vw;height:100vh}</style>
+<script type="importmap">{"imports":{"astronomy-engine":"/node_modules/astronomy-engine/esm/astronomy.js","three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/","number-flow":"/node_modules/number-flow/dist/index.mjs","bezier-easing":"/node_modules/bezier-easing/src/index.js","esm-env":"/node_modules/esm-env/index.js","esm-env/browser":"/node_modules/esm-env/browser-fallback.js","esm-env/development":"/node_modules/esm-env/dev-fallback.js","esm-env/node":"/node_modules/esm-env/false.js"}}</script></head>
+<body><solar-dashboard></solar-dashboard>
+<script type="module">
+import { createHassFixture } from '/dev/fixtures.js';
+const params = new URLSearchParams(location.search);
+if (params.get('static') === '1') {
+  const realMatchMedia = window.matchMedia.bind(window);
+  window.matchMedia = query => query.includes('prefers-reduced-motion')
+    ? { matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }
+    : realMatchMedia(query);
+}
+const originalFetch = window.fetch.bind(window);
+window.fetch = (input, options) => String(input).startsWith('https://api.wheretheiss.at/')
+  ? Promise.resolve(new Response(JSON.stringify({ latitude: 0, longitude: 0, altitude: 420, visibility: 'eclipsed' }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+  : originalFetch(input, options);
+await import(params.get('dist') === '1' ? '../dist/solar-dashboard.js' : '../src/solar-dashboard.js');
+const fixture = params.get('fixture') || 'charging';
+const language = params.get('lang') || 'en';
+const hass = createHassFixture(fixture, {
+  condition: params.get('weather') || 'sunny',
+  dark: params.get('dark') === '1',
+  language,
+});
+const card = document.querySelector('solar-dashboard');
+window.card = card;
+window.fixtureHass = hass;
+card.setConfig({});
+card.hass = hass;
+setInterval(() => { if (fixture !== 'disconnected') card.hass = hass; }, 5000);
+const zone = params.get('zone');
+if (zone) setTimeout(() => card.shadowRoot?.querySelector(`.scene-navigation [data-zone="${zone}"]`)?.click(), 1200);
+document.documentElement.dataset.ready = '1';
+</script></body></html>

@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "build": "rollup -c",
-    "watch": "rollup -c --watch"
+    "watch": "rollup -c --watch",
+    "test": "node --test test/*.test.js"
   },
   "devDependencies": {
     "@rollup/plugin-node-resolve": "^15.0.0",
@@ -15,6 +16,8 @@
   },
   "dependencies": {
     "astronomy-engine": "2.1.19",
+    "bezier-easing": "3.2.0",
+    "number-flow": "0.6.2",
     "three": "0.184.0"
   }
 }

@@ -1,5 +1,28 @@
 // charts.js — Custom canvas charting with crosshair overlay
 // Refactored from legacy solar-v9.html monolith (lines 2033-2475)
+import { EASE_STANDARD } from './motion.js';
+import { pickLabelStep } from './chart-utils.js';
+
+const CHART_FONT = '12px -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif';
+
+function toRgba(color, alpha) {
+  const rgb = String(color).match(/rgba?\(([^)]+)\)/);
+  if (rgb) {
+    const parts = rgb[1].split(',').map(s => s.trim());
+    return `rgba(${parts[0]},${parts[1]},${parts[2]},${alpha})`;
+  }
+  const hex = String(color).trim().match(/^#([0-9a-f]{6})$/i);
+  if (hex) {
+    const n = parseInt(hex[1], 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  }
+  const short = String(color).trim().match(/^#([0-9a-f]{3})$/i);
+  if (short) {
+    const [r, g, b] = short[1].split('').map(c => parseInt(c + c, 16));
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+  return color;
+}
 
 export class ChartManager {
   /**
@@ -19,6 +42,14 @@ export class ChartManager {
     this._cachedText = 'rgba(255,255,255,0.35)';
     this._cachedCrosshair = 'rgba(255,255,255,0.3)';
     this._cachedDotOutline = '#fff';
+    this._cachedTooltipBg = 'rgba(0,0,0,0.8)';
+    this._cachedTooltipText = '#fff';
+    this._series = {
+      power: 'rgb(59,130,246)',
+      soc: 'rgb(249,115,22)',
+      solar: 'rgb(34,197,94)',
+      estimated: 'rgba(255,255,255,0.35)',
+    };
     this._canvasRect = null;
     // Invalidate cached rect on resize so stale values are not used
     this._onWindowResize = () => { this._canvasRect = null; };
@@ -34,12 +65,23 @@ export class ChartManager {
     if (!this._themeRoot) return;
     this._theme = this._themeRoot.dataset.theme;
     const cs = getComputedStyle(this._themeRoot);
-    const grid = cs.getPropertyValue('--chart-grid').trim();
-    const text = cs.getPropertyValue('--chart-text').trim();
-    if (grid) this._cachedGrid = grid;
-    if (text) this._cachedText = text;
-    this._cachedCrosshair = this._theme === 'light' ? 'rgba(0,0,0,0.25)' : 'rgba(255,255,255,0.3)';
-    this._cachedDotOutline = this._theme === 'light' ? 'rgba(0,0,0,0.6)' : '#fff';
+    const read = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
+    this._cachedGrid = read('--chart-grid', this._cachedGrid);
+    this._cachedText = read('--chart-text', this._cachedText);
+    this._cachedCrosshair = read('--chart-crosshair', this._theme === 'light' ? 'rgba(0,0,0,0.25)' : 'rgba(255,255,255,0.3)');
+    this._cachedDotOutline = read('--chart-dot-outline', this._theme === 'light' ? 'rgba(0,0,0,0.6)' : '#fff');
+    this._cachedTooltipBg = read('--chart-tooltip-bg', this._theme === 'light' ? '#1f1b16' : '#efe9de');
+    this._cachedTooltipText = read('--chart-tooltip-text', this._theme === 'light' ? '#fffdf8' : '#141311');
+    this._series = {
+      power: read('--chart-power', this._series.power),
+      soc: read('--chart-soc', this._series.soc),
+      solar: read('--chart-solar', this._series.solar),
+      estimated: read('--chart-estimated', this._cachedText),
+    };
+  }
+
+  seriesColor(name) {
+    return this._series?.[name] || this._cachedText;
   }
 
   // ─── drawChart ───────────────────────────────────────────────
@@ -62,9 +104,9 @@ export class ChartManager {
     ctx.scale(dpr, dpr);
 
     const W = rect.width, H = rect.height;
-    const pad = { top: 10, right: 10, bottom: 25, left: 40 };
-    const cW = W - pad.left - pad.right;
-    const cH = H - pad.top - pad.bottom;
+    const pad = { top: 8, right: 10, bottom: 24, left: 44 };
+    const cW = Math.max(10, W - pad.left - pad.right);
+    const cH = Math.max(10, H - pad.top - pad.bottom);
 
     let minVal = opts.minY ?? Infinity;
     let maxVal = opts.maxY ?? -Infinity;
@@ -88,12 +130,13 @@ export class ChartManager {
       ctx.clearRect(0, 0, W, H);
 
       // Grid
-      const gridN = 4;
+      const gridN = H < 110 ? 2 : 4;
       ctx.strokeStyle = this._cachedGrid;
       ctx.lineWidth = 0.5;
       ctx.fillStyle = this._cachedText;
-      ctx.font = '10px Inter, sans-serif';
+      ctx.font = CHART_FONT;
       ctx.textAlign = 'right';
+      ctx.textBaseline = 'alphabetic';
       let lastYLabel = null;
       for (let i = 0; i <= gridN; i++) {
         const y = pad.top + (cH * i / gridN);
@@ -104,17 +147,26 @@ export class ChartManager {
         const val = yGridTop - (range * i / gridN);
         const label = opts.yFormat ? opts.yFormat(val) : val.toFixed(0);
         if (label !== lastYLabel) {
-          ctx.fillText(label, pad.left - 4, y + 4);
+          ctx.fillText(label, pad.left - 6, y + 4);
           lastYLabel = label;
         }
       }
 
-      // X labels
+      // X labels — adaptive stride keeps 12px labels apart; last label aligns to the right edge.
       ctx.textAlign = 'center';
       const nSpan = Math.max(n - 1, 1);
-      for (let i = 0; i < n; i += Math.max(1, Math.ceil(n / 6))) {
+      const labelStep = pickLabelStep(n, cW, 62);
+      for (let i = 0; i < n; i += labelStep) {
+        const label = labelFn(i);
+        if (!label) continue;
         const x = pad.left + (cW * i / nSpan);
-        ctx.fillText(labelFn(i), x, H - 4);
+        if (i === n - 1) {
+          ctx.textAlign = 'right';
+          ctx.fillText(label, W - 1, H - 6);
+          ctx.textAlign = 'center';
+        } else if (x < W - pad.right - 24) {
+          ctx.fillText(label, x, H - 6);
+        }
       }
 
       // Clip-to-reveal for animation
@@ -147,12 +199,6 @@ export class ChartManager {
           ctx.lineTo(pad.left, pad.top + cH);
           ctx.closePath();
           const grad = ctx.createLinearGradient(0, pad.top, 0, pad.top + cH);
-          const toRgba = (color, alpha) => {
-            const m = color.match(/rgba?\(([^)]+)\)/);
-            if (!m) return color;
-            const parts = m[1].split(',').map(s => s.trim());
-            return `rgba(${parts[0]},${parts[1]},${parts[2]},${alpha})`;
-          };
           grad.addColorStop(0, toRgba(ds.color, 0.3));
           grad.addColorStop(1, toRgba(ds.color, 0));
           ctx.fillStyle = grad;
@@ -173,11 +219,11 @@ export class ChartManager {
     const _oMaxVal = _oMax === -Infinity ? 1 : _oMax;
     this._chartData[canvasId] = {
       datasets, opts,
-      padding: { left: 40, right: 10, top: 10, bottom: 25 },
-      cW: rect.width - 50,   // W - pad.left - pad.right
-      cH: rect.height - 35,  // H - pad.top - pad.bottom
-      padLeft: 40,
-      padTop: 10,
+      padding: { left: pad.left, right: pad.right, top: pad.top, bottom: pad.bottom },
+      cW,
+      cH,
+      padLeft: pad.left,
+      padTop: pad.top,
       dpr,
       minVal: opts.minY ?? _oMinVal,
       maxVal: (() => {
@@ -187,7 +233,9 @@ export class ChartManager {
       })(),
     };
 
-    if (!animate) {
+    const reduceMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!animate || reduceMotion) {
       drawFrame(1);
       // 24/7: evict stale snapshot if dimensions changed (old ImageData is unusable)
       const old = this._snapshots[canvasId];
@@ -198,12 +246,12 @@ export class ChartManager {
       return;
     }
 
-    // Animated reveal with easeOutCubic
-    const dur = 800;
+    // Animated reveal on the shared motion curve (respects reduced motion)
+    const dur = 480;
     const start = performance.now();
     const tick = (now) => {
       const t = Math.min((now - start) / dur, 1);
-      const ease = 1 - Math.pow(1 - t, 3);
+      const ease = EASE_STANDARD(t);
       drawFrame(ease);
       if (t < 1) this._chartAnimIds[canvasId] = requestAnimationFrame(tick);
       else {
@@ -292,7 +340,7 @@ export class ChartManager {
     const tooltipText = xLabel + (xLabel ? ' \u00b7 ' : '') + values.join(' \u00b7 ');
 
     // Tooltip box
-    ctx.font = '12px Inter, system-ui, sans-serif';
+    ctx.font = CHART_FONT;
     const textW = ctx.measureText(tooltipText).width;
     const padX = 10, padY = 7;
     const tipW = textW + padX * 2;
@@ -314,16 +362,16 @@ export class ChartManager {
     if (tipX + tipW > cssW - 2) tipX = cssW - 2 - tipW;
 
     // Background
-    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillStyle = this._cachedTooltipBg;
     ctx.beginPath();
     ctx.roundRect(tipX, tipY, tipW, tipH, 6);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+    ctx.strokeStyle = toRgba(this._cachedTooltipText, 0.18);
     ctx.lineWidth = 0.5;
     ctx.stroke();
 
     // Text
-    ctx.fillStyle = '#fff';
+    ctx.fillStyle = this._cachedTooltipText;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(tooltipText, tipX + padX, tipY + tipH / 2);
@@ -422,7 +470,7 @@ export class ChartManager {
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, rect.width, rect.height);
     ctx.fillStyle = this._cachedText;
-    ctx.font = '13px Inter, sans-serif';
+    ctx.font = CHART_FONT;
     ctx.textAlign = 'center';
     ctx.fillText(message, rect.width / 2, rect.height / 2);
   }
@@ -529,7 +577,7 @@ export class ChartManager {
         const pts = powerIsSigned
           ? powerData.map(d => (d.v !== null && d.v < 0) ? Math.abs(d.v) : 0)
           : powerData.map(d => (d.v !== null && d.v > 0) ? d.v : 0);
-        this.drawChart(canvases.power, [{ points: pts, color: 'rgb(59,130,246)' }], {
+        this.drawChart(canvases.power, [{ points: pts, color: this.seriesColor('power') }], {
           minY: 0, xLabel: timeXLabel(powerData), yFormat: v => Math.round(v) + ' W'
         }, true);
       } else {
@@ -541,7 +589,7 @@ export class ChartManager {
     if (canvases.soc) {
       if (socData?.length) {
         const pts = socData.map(d => d.v ?? 0);
-        this.drawChart(canvases.soc, [{ points: pts, color: 'rgb(249,115,22)' }], {
+        this.drawChart(canvases.soc, [{ points: pts, color: this.seriesColor('soc') }], {
           minY: 0, maxY: 100, yFormat: v => Math.round(v) + '%', xLabel: timeXLabel(socData)
         }, true);
       } else {
@@ -553,7 +601,7 @@ export class ChartManager {
     if (canvases.solar) {
       if (powerData?.length) {
         const pts = powerData.map(d => (d.v !== null && d.v > 0) ? d.v : 0);
-        this.drawChart(canvases.solar, [{ points: pts, color: 'rgb(34,197,94)' }], {
+        this.drawChart(canvases.solar, [{ points: pts, color: this.seriesColor('solar') }], {
           minY: 0, xLabel: timeXLabel(powerData), yFormat: v => Math.round(v) + ' W'
         }, true);
       } else {

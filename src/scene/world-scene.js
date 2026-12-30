@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createHouseCompound, normalizePanelConfig } from './house-compound.js';
 import { SkyEnvironment } from './sky-environment.js';
 import { createEnergyConduits } from './energy-conduits.js';
+import { EASE_STANDARD } from '../motion.js';
 
 export const CAMERA_PRESETS = {
   overview: { target: new Vector3(0, 1.2, 0), pos: new Vector3(13, 12, 16), zoom: 1.0, cutaway: false },
@@ -71,6 +72,7 @@ export class WorldScene {
     this.lastFrame = 0;
     this.activeUntil = 0;
     this.cameraTween = null;
+    this.viewInset = 0;
 
     this.raycaster = new Raycaster();
     this.pointer = new Vector2();
@@ -119,7 +121,7 @@ export class WorldScene {
       if (this.cameraTween) {
         const elapsed = now - this.cameraTween.start;
         const t = Math.min(1, elapsed / this.cameraTween.duration);
-        const ease = t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        const ease = EASE_STANDARD(t);
         this.camera.position.lerpVectors(this.cameraTween.fromPos, this.cameraTween.toPos, ease);
         this.controls.target.lerpVectors(this.cameraTween.fromTarget, this.cameraTween.toTarget, ease);
         this.camera.zoom = this.cameraTween.fromZoom + (this.cameraTween.toZoom - this.cameraTween.fromZoom) * ease;
@@ -198,6 +200,14 @@ export class WorldScene {
     this.activeUntil = performance.now() + 1000;
   }
 
+  // Overlay inspector on tablet widths: shift the optical centre into the uncovered canvas area.
+  setViewInset(px) {
+    const next = Math.max(0, Number(px) || 0);
+    if (Math.abs(next - this.viewInset) < 0.5) return;
+    this.viewInset = next;
+    if (this.width) this.resize(this.width, this.height, this.dpr);
+  }
+
   highlightCell(index) {
     this.house.highlightCell(index);
   }
@@ -248,7 +258,7 @@ export class WorldScene {
     this.width = width;
     this.height = height;
     this.dpr = dpr;
-    const aspect = width / height, size = Math.max(15, this.house.extent * 1.12, 19 / aspect);
+    const aspect = width / height, size = Math.max(11.5, this.house.extent * 1.12, 19 / aspect);
     this.camera.left = -size * aspect / 2;
     this.camera.right = size * aspect / 2;
     this.camera.top = size / 2;
@@ -256,6 +266,11 @@ export class WorldScene {
     if (width < 600 && ['battery', 'cells', 'controls'].includes(this.focusZone)) {
       this.camera.top -= size * .22;
       this.camera.bottom -= size * .22;
+    }
+    if (this.viewInset > 0) {
+      this.camera.setViewOffset(width, height, Math.min(this.viewInset, width / 2) / 2, 0, width, height);
+    } else {
+      this.camera.clearViewOffset();
     }
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(dpr, this.lowQuality ? 1.25 : 2));

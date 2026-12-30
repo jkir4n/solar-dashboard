@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const roots = await Promise.all(['src', 'dev', 'node_modules/three', 'node_modules/astronomy-engine'].map(p => realpath(path.join(root, p))));
+const roots = await Promise.all(['src', 'dev', 'dist', 'node_modules/three', 'node_modules/astronomy-engine', 'node_modules/number-flow', 'node_modules/bezier-easing', 'node_modules/esm-env'].map(p => realpath(path.join(root, p))));
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.png': 'image/png' };
 const server = http.createServer(async (req, res) => {
   try {

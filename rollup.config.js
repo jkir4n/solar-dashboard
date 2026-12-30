@@ -8,8 +8,10 @@ export default {
     format: 'es',
     inlineDynamicImports: true,
     banner: `/*!
-Solar Dashboard includes Three.js (Copyright 2010-2026 three.js authors)
-and Astronomy Engine (Copyright 2019-2023 Don Cross).
+Solar Dashboard includes Three.js (Copyright 2010-2026 three.js authors),
+Astronomy Engine (Copyright 2019-2023 Don Cross),
+NumberFlow (Copyright (c) 2024 Maxwell Barvian),
+and bezier-easing (Copyright (c) 2014 Gaëtan Renaudeau).
 The MIT License
 
 

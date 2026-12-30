@@ -11,6 +11,9 @@ import { readEnergyState, powerUnitScale } from './energy-state.js';
 import { createControlHandler, refreshControlAvailability } from './controls.js';
 
 import { t } from './i18n.js';
+import { icon } from './icons.js';
+import { flowSpec } from './flow-format.js';
+import { setFlow, setFlowLocales } from './flow.js';
 
 // ============ CONSTANTS ============
 
@@ -30,13 +33,10 @@ class SolarDashboard extends HTMLElement {
     this._charts = null;
     this._initialized = false;
     this._intervals = [];
-    this._animations = [];         // P7: centralized animation list
-    this._animRafId = null;        // P7: single rAF ID for all animations
     this._clockFormatter = null;
     this._resizeTimeout = null;
     this._els = {};
     this._cardsRevealed = false;
-    this._fadeTimeout = null;
     this._weatherCloudFactor = 1.0;
     this._weatherAmbientC = null;
     this._solarEngineReady = false;
@@ -151,6 +151,7 @@ class SolarDashboard extends HTMLElement {
       battTTELabel:  root.getElementById('battTTELabel'),
       battTTE:       root.getElementById('battTTE'),
       solActual:     root.getElementById('solActual'),
+      solActualFlow: root.getElementById('solActualFlow'),
       sysCycles:     root.getElementById('sysCycles'),
       sysRuntime:    root.getElementById('sysRuntime'),
       sysThroughput: root.getElementById('sysThroughput'),
@@ -176,7 +177,11 @@ class SolarDashboard extends HTMLElement {
     root.innerHTML = `<style>${HUD_STYLES}</style>${this._getHTML(lang)}`;
     this._hud = createHud(root, {
       lang,
-      onSelect: zone => this._world?.focus(zone),
+      onSelect: zone => {
+        this._world?.focus(zone);
+        requestAnimationFrame(() => this._syncSceneInset());
+      },
+      onInspectorChange: () => requestAnimationFrame(() => this._syncSceneInset()),
       onCutaway: value => this._world?.setCutaway(value),
       onMoreInfo: zone => {
         const ids = this._bridge.gridEntities, E = this._bridge.E;
@@ -185,6 +190,7 @@ class SolarDashboard extends HTMLElement {
       },
       onRange: (force) => this._loadChartRange(this._activeChartRange || 'Live', force).catch(() => {}),
     });
+    setFlowLocales(root, lang);
     this._cacheElements();
     // Hide cards immediately — they'll be revealed after data + weather are ready
     const dashRoot = root.querySelector('.dashboard-root');
@@ -192,6 +198,25 @@ class SolarDashboard extends HTMLElement {
       dashRoot.classList.add('js-ready');
       if (this._panel) dashRoot.classList.add('panel-mode');
     }
+  }
+
+  _syncSceneInset() {
+    const root = this.shadowRoot;
+    if (!root || !this._world) return;
+    const world = root.querySelector('.world-container');
+    const inspector = root.querySelector('.equipment-inspector');
+    if (!world || !inspector || !inspector.classList.contains('open')) {
+      this._world.setViewInset(0);
+      return;
+    }
+    if (getComputedStyle(inspector).position !== 'absolute') {
+      this._world.setViewInset(0);
+      return;
+    }
+    const wr = world.getBoundingClientRect();
+    const ir = inspector.getBoundingClientRect();
+    const overlap = Math.max(0, Math.min(wr.right - ir.left, wr.width * 0.45));
+    this._world.setViewInset(overlap);
   }
 
   _initWorld() {
@@ -294,6 +319,7 @@ class SolarDashboard extends HTMLElement {
           const analyticsToggle = root.getElementById('analyticsToggle');
           if (analyticsToggle) analyticsToggle.click();
         } else if (key === 'Escape') {
+          if (this._hud?.handleEscape?.()) return;
           const closeBtn = root.getElementById('inspectorClose');
           if (closeBtn) closeBtn.click();
         }
@@ -305,7 +331,11 @@ class SolarDashboard extends HTMLElement {
       tabs.forEach(tab => {
         tab.addEventListener('click', () => {
           const range = tab.dataset.range;
-          tabs.forEach(t => t.classList.toggle('active', t.dataset.range === range));
+          tabs.forEach(t => {
+            const active = t.dataset.range === range;
+            t.classList.toggle('active', active);
+            t.setAttribute('aria-selected', String(active));
+          });
           this._loadChartRange(range).catch(() => {});
         });
       });
@@ -314,10 +344,28 @@ class SolarDashboard extends HTMLElement {
       this._controlEvents = new AbortController();
       const signal = this._controlEvents.signal;
       const send = async (role, action, element) => {
+        const lang = this._bridge._hass?.language || 'en';
+        const row = element.closest('.ctrl');
         element.disabled = true;
-        try { const request=this._controlHandler.send(role, action);refreshControlAvailability(root,this._bridge,this._controlHandler.pending);await request; }
-        catch (error) { console.warn('[Solar] Control failed:', error); element.title = 'Request failed. Try again.'; }
-        finally { if (element.isConnected) { element.disabled = false; this._refreshAllUI(); } }
+        row?.classList.add('is-pending');
+        row?.setAttribute('aria-busy', 'true');
+        try {
+          const request = this._controlHandler.send(role, action);
+          refreshControlAvailability(root, this._bridge, this._controlHandler.pending);
+          const ok = await request;
+          if (ok === false) this._hud?.notify(t(lang, 'requestFailed'), 'error');
+          else this._hud?.notify(t(lang, 'updated'));
+        } catch (error) {
+          console.warn('[Solar] Control failed:', error);
+          element.title = t(lang, 'requestFailed');
+          row?.classList.add('is-error');
+          this._hud?.notify(t(lang, 'requestFailed'), 'error');
+          setTimeout(() => row?.classList.remove('is-error'), 420);
+        } finally {
+          row?.classList.remove('is-pending');
+          row?.removeAttribute('aria-busy');
+          if (element.isConnected) { element.disabled = false; this._refreshAllUI(); }
+        }
       };
       for (const [id, role] of [['chgToggle','CHG_SWITCH'],['dischgToggle','DISCHG_SWITCH'],['gridToggle','GRID_SWITCH'],['absorptionToggle','ABSORPTION_SWITCH']]) {
         const input = root.getElementById(id);
@@ -327,7 +375,7 @@ class SolarDashboard extends HTMLElement {
       for (const [prefix,role] of [['gridConnect','GRID_CONNECT_SOC'],['gridDisconnect','GRID_DISCONNECT_SOC']]) {
         for (const [suffix,delta] of [['Minus',-1],['Plus',1]]) {
           const button = root.getElementById(prefix+suffix);
-          button.setAttribute('aria-label', root.getElementById(prefix+'Val').closest('.ctrl').querySelector('.ctrl-name').textContent+' '+suffix);
+          button.setAttribute('aria-label', root.getElementById(prefix+'Val').closest('.ctrl').querySelector('.ctrl-name').textContent + (delta < 0 ? ' \u2212' : ' +'));
           button.addEventListener('click',()=>send(role,{delta},button),{signal});
         }
       }
@@ -360,6 +408,7 @@ class SolarDashboard extends HTMLElement {
       this._resizeHandler = () => {
         if (this._resizeTimeout) clearTimeout(this._resizeTimeout);
         this._resizeTimeout = setTimeout(() => {
+          this._syncSceneInset();
         }, 300);
       };
       window.addEventListener('resize', this._resizeHandler);
@@ -369,7 +418,6 @@ class SolarDashboard extends HTMLElement {
         if (document.hidden) {
           this._world?.stop();
           this._stopIntervals();
-          this._cancelAllAnimations();
         } else {
           this._world?.start();
           this._startIntervals();
@@ -383,9 +431,7 @@ class SolarDashboard extends HTMLElement {
       this._freezeHandler = () => {
         this._world?.stop();
         this._stopIntervals();
-        this._cancelAllAnimations();
         if (this._initRetryId) { clearTimeout(this._initRetryId); this._initRetryId = null; }
-        if (this._fadeTimeout) { clearTimeout(this._fadeTimeout); this._fadeTimeout = null; }
       };
       this._resumeHandler = () => {
         this._world?.start();
@@ -416,14 +462,14 @@ class SolarDashboard extends HTMLElement {
       this._initialized = false; // allow retry
       root.innerHTML = `<style>${HUD_STYLES}</style>
 <div class="dashboard-root" data-theme="dark">
-  <div style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;">
-    <div style="background:var(--glass-bg,rgba(30,30,30,0.8));border:1px solid var(--red,rgba(255,59,48,0.3));border-radius:16px;padding:32px;max-width:500px;text-align:center;backdrop-filter:blur(12px);">
-      <div style="font-size:48px;margin-bottom:16px;">⚠️</div>
-      <h2 style="color:var(--red,#ff3b30);margin:0 0 8px;">Solar Dashboard</h2>
-      <p style="color:var(--text2,#9ca3af);margin:0 0 16px;font-size:14px;">Failed to initialize — retrying automatically…</p>
-      <pre style="color:var(--text3,#6b7280);font-size:12px;text-align:left;background:rgba(0,0,0,0.3);padding:12px;border-radius:8px;overflow:auto;max-height:200px;white-space:pre-wrap;word-break:break-word;">${error.message}\n${error.stack || ''}</pre>
-      <button id="initRetryBtn" style="margin-top:16px;padding:8px 24px;background:var(--green,#34c759);color:#fff;border:none;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;">Retry Now</button>
-      <p style="color:var(--text3,#6b7280);font-size:11px;margin:16px 0 0;">Check browser console for details</p>
+  <div style="display:flex;align-items:center;justify-content:center;min-height:100%;padding:24px;">
+    <div style="background:var(--surface);border:1px solid var(--border-strong);border-radius:12px;padding:32px;max-width:500px;text-align:center;">
+      <div style="display:flex;justify-content:center;margin-bottom:12px;color:var(--danger);">${icon('alert', { size: 32 })}</div>
+      <h2 style="color:var(--text);margin:0 0 8px;font-size:20px;font-weight:600;">Solar Dashboard</h2>
+      <p style="color:var(--text2);margin:0 0 16px;font-size:14px;">Failed to initialize — retrying automatically…</p>
+      <pre style="color:var(--text2);font-size:12px;text-align:left;background:var(--surface-2);padding:12px;border-radius:8px;overflow:auto;max-height:200px;white-space:pre-wrap;word-break:break-word;">${error.message}\n${error.stack || ''}</pre>
+      <button id="initRetryBtn" style="margin-top:16px;padding:8px 24px;background:var(--accent);color:#fff;border:none;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;">Retry Now</button>
+      <p style="color:var(--text3);font-size:12px;margin:16px 0 0;">Check browser console for details</p>
     </div>
   </div>
 </div>`;
@@ -480,10 +526,9 @@ class SolarDashboard extends HTMLElement {
     if (this._freezeHandler) document.removeEventListener('freeze', this._freezeHandler);
     if (this._resumeHandler) document.removeEventListener('resume', this._resumeHandler);
     if (this._mediaQuery && this._themeHandler) this._mediaQuery.removeEventListener('change', this._themeHandler);
-    this._cancelAllAnimations();
+    this._clockFormatter = null;
     if (this._updateRafId) { cancelAnimationFrame(this._updateRafId); this._updateRafId = null; }
     if (this._initRetryId) { clearTimeout(this._initRetryId); this._initRetryId = null; }
-    if (this._fadeTimeout) { clearTimeout(this._fadeTimeout); this._fadeTimeout = null; }
     this._cardsRevealed = false;
     this._initialized = false;
   }
@@ -520,19 +565,18 @@ class SolarDashboard extends HTMLElement {
     if (!banner) {
       banner = document.createElement('div');
       banner.id = 'connLostBanner';
-      banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:rgba(255,59,48,0.9);color:#fff;text-align:center;padding:8px 16px;font-size:13px;font-weight:600;backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;gap:8px;';
-      banner.innerHTML = '<span style="width:8px;height:8px;border-radius:50%;background:#fff;animation:pulse 1.5s ease-in-out infinite;"></span> ';
+      banner.className = 'conn-lost-banner';
       root.appendChild(banner);
     }
-    banner.lastChild.textContent = ' ' + t(this._bridge._hass?.language || 'en', 'connLost');
-    banner.style.display = 'flex';
+    banner.textContent = t(this._bridge._hass?.language || 'en', 'connLost');
+    banner.hidden = false;
   }
 
   _hideConnLostBanner() {
     const root = this.shadowRoot;
     if (!root) return;
     const banner = root.getElementById('connLostBanner');
-    if (banner) banner.style.display = 'none';
+    if (banner) banner.hidden = true;
   }
 
   // 24/7: _init() retry with exponential backoff
@@ -568,307 +612,244 @@ class SolarDashboard extends HTMLElement {
 
   // ============ HTML TEMPLATE ============
   _getHTML(lang) {
+    const nf = (id, cls) => `<number-flow id="${id}" class="${cls}"></number-flow><span id="${id}-na" class="nf-na ${cls}" hidden>\u2014</span>`;
     return `
 <div class="dashboard-root" data-theme="dark">
-<div class="container">
-  <header class="header">
-    <div style="display:flex;align-items:center;gap:12px">
-      <h1 style="font-size:24px;font-weight:700">${t(lang, 'solar')}</h1>
-      <div class="live-dot"></div>
-      <span style="font-size:12px;font-weight:600;color:var(--green)">${t(lang, 'live')}</span>
+  <div id="clock"></div>
+  <div class="card" id="batteryHero">
+    <h2 class="section-title">${t(lang, 'battery')}</h2>
+    <div class="batt-ring-wrap">
+      <svg viewBox="0 0 200 200" aria-hidden="true">
+        <circle cx="100" cy="100" r="80" fill="none" stroke="var(--surface-2)" stroke-width="10"/>
+        <g id="battThresholds"></g>
+        <circle id="battRing" class="batt-ring" cx="100" cy="100" r="80" fill="none" stroke="var(--positive)" stroke-width="10" stroke-dasharray="0 502.65" stroke-linecap="round"/>
+        <circle id="battCapDot" cx="100" cy="20" r="6" fill="var(--positive)" opacity="0" style="pointer-events:none;"/>
+      </svg>
+      <div class="batt-soc-overlay">${nf('battSOC', 'batt-soc-num')}</div>
     </div>
-    <div id="clock" style="font-size:14px;font-weight:500;color:var(--text2)"></div>
-  </header>
-  <div class="top-row">
-    <div class="card" id="batteryHero">
-      <h2 class="section-title">${t(lang, 'battery')}</h2>
-      <div style="display:flex;flex-direction:column;align-items:center;">
-        <svg viewBox="0 0 200 200" width="200" height="200">
-          <circle cx="100" cy="100" r="80" fill="none" stroke="var(--glass-border)" stroke-width="10"/>
-          <g id="battThresholds"></g>
-          <circle id="battRing" class="batt-ring" cx="100" cy="100" r="80" fill="none" stroke="var(--green)" stroke-width="10" stroke-dasharray="0 502.65" stroke-linecap="round"/>
-          <circle id="battCapDot" cx="100" cy="20" r="6" fill="#fff" opacity="0" style="transition:all 800ms ease-in-out;pointer-events:none;"/>
-          <text id="battSOC" x="100" y="108" text-anchor="middle" dominant-baseline="middle" class="batt-soc" fill="var(--text)" style="filter:drop-shadow(0 0 8px var(--green-glow))">0%</text>
-        </svg>
-        <div class="batt-status-pill" style="margin-top:10px;">
-          <div id="battStatusDot" style="width:8px;height:8px;border-radius:50%;background:var(--text2);animation:pulse 2s ease-in-out infinite;"></div>
-          <span id="battStatus" style="font-size:12px;font-weight:700;letter-spacing:0.02em;">${t(lang, 'idle')}</span>
-        </div>
-      </div>
-      <div class="batt-zone-label">Live</div>
-      <div class="stat-grid">
-        <div class="stat-item"><div class="stat-val" id="battVolt">--</div><div class="stat-label">${t(lang, 'voltage')}</div></div>
-        <div class="stat-item"><div class="stat-val" id="battCurr">--</div><div class="stat-label">${t(lang, 'current')}</div></div>
-        <div class="stat-item"><div class="stat-val" id="battPow">--</div><div class="stat-label">${t(lang, 'power')}</div></div>
-        <div class="stat-item"><div class="stat-val" id="battAh">--</div><div class="stat-label">${t(lang, 'remaining')}</div></div>
-      </div>
-      <div class="stat-grid">
-        <div class="stat-item"><div class="stat-val" id="battEnergy">--</div><div class="stat-label">${t(lang, 'energy')}</div></div>
-        <div class="stat-item"><div class="stat-val" id="battTodayIn">--</div><div class="stat-label">${t(lang, 'todayIn')}</div></div>
-        <div class="stat-item"><div class="stat-val" id="battTodayOut">--</div><div class="stat-label">${t(lang, 'todayOut')}</div></div>
-        <div class="stat-item"><div class="stat-val" id="battTTE">--</div><div class="stat-label" id="battTTELabel">${t(lang, 'tte')}</div></div>
-      </div>
-      <div class="stat-divider"></div>
-      <div class="batt-zone-label">Pack Info</div>
-      <div class="info-row">
-        <div class="inf"><div class="inf-v" id="sysCycles">--</div><div class="inf-k">${t(lang, 'cycles')}</div></div>
-        <div class="inf"><div class="inf-v" id="sysCapacity">215 Ah</div><div class="inf-k">${t(lang, 'capacity')}</div></div>
-        <div class="inf"><div class="inf-v" id="sysNominal">51.2 V</div><div class="inf-k">${t(lang, 'nominal')}</div></div>
-        <div class="inf"><div class="inf-v" id="sysConfig">16S</div><div class="inf-k">${t(lang, 'config')}</div></div>
-      </div>
-      <div class="info-row">
-        <div class="inf"><div class="inf-v" id="sysMinCell">-- V</div><div class="inf-k">${t(lang, 'minCell')}</div></div>
-        <div class="inf"><div class="inf-v" id="sysMaxCell">-- V</div><div class="inf-k">${t(lang, 'maxCell')}</div></div>
-        <div class="inf"><div class="inf-v" id="sysRuntime">--</div><div class="inf-k">${t(lang, 'runtime')}</div></div>
-        <div class="inf"><div class="inf-v" id="sysThroughput">--</div><div class="inf-k">${t(lang, 'throughput')}</div></div>
-      </div>
-      <div class="info-row">
-        <div class="inf"><div class="inf-v" id="battMosfetTemp">--</div><div class="inf-k">${t(lang, 'mosfet')}</div></div>
-        <div class="inf"><div class="inf-v" id="sysBmsModel">--</div><div class="inf-k">${t(lang, 'bmsModel')}</div></div>
-        <div class="inf"><div class="inf-v" id="sysFirmware">--</div><div class="inf-k">${t(lang, 'firmware')}</div></div>
-        <div class="inf"><div class="inf-v" id="sysChemistry">LiFePO\u2084</div><div class="inf-k">${t(lang, 'chemistry')}</div></div>
-      </div>
+    <div class="batt-status-row">
+      <div class="batt-status-pill"><span id="battStatusDot" aria-hidden="true"></span><span id="battStatus">${t(lang, 'idle')}</span></div>
     </div>
-    <div class="grid-info" id="gridInfo" style="display:none"><span id="gridVoltDisp">--</span><span id="gridFreqDisp">--</span></div>
+    <div class="batt-zone-label">${t(lang, 'live')}</div>
+    <div class="stat-grid">
+      <div class="stat-item">${nf('battVolt', 'stat-val')}<div class="stat-label">${t(lang, 'voltage')}</div></div>
+      <div class="stat-item">${nf('battCurr', 'stat-val')}<div class="stat-label">${t(lang, 'current')}</div></div>
+      <div class="stat-item">${nf('battPow', 'stat-val')}<div class="stat-label">${t(lang, 'power')}</div></div>
+      <div class="stat-item">${nf('battAh', 'stat-val')}<div class="stat-label">${t(lang, 'remaining')}</div></div>
+    </div>
+    <div class="stat-grid">
+      <div class="stat-item">${nf('battEnergy', 'stat-val')}<div class="stat-label">${t(lang, 'energy')}</div></div>
+      <div class="stat-item">${nf('battTodayIn', 'stat-val')}<div class="stat-label">${t(lang, 'todayIn')}</div></div>
+      <div class="stat-item">${nf('battTodayOut', 'stat-val')}<div class="stat-label">${t(lang, 'todayOut')}</div></div>
+      <div class="stat-item"><div class="stat-val" id="battTTE">--</div><div class="stat-label" id="battTTELabel">${t(lang, 'tte')}</div></div>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="batt-zone-label">${t(lang, 'packInfo')}</div>
+    <div class="info-row">
+      <div class="inf">${nf('sysCycles', 'inf-v')}<div class="inf-k">${t(lang, 'cycles')}</div></div>
+      <div class="inf">${nf('sysCapacity', 'inf-v')}<div class="inf-k">${t(lang, 'capacity')}</div></div>
+      <div class="inf">${nf('sysNominal', 'inf-v')}<div class="inf-k">${t(lang, 'nominal')}</div></div>
+      <div class="inf"><div class="inf-v" id="sysConfig">16S</div><div class="inf-k">${t(lang, 'config')}</div></div>
+    </div>
+    <div class="info-row">
+      <div class="inf">${nf('sysMinCell', 'inf-v')}<div class="inf-k">${t(lang, 'minCell')}</div></div>
+      <div class="inf">${nf('sysMaxCell', 'inf-v')}<div class="inf-k">${t(lang, 'maxCell')}</div></div>
+      <div class="inf"><div class="inf-v" id="sysRuntime">--</div><div class="inf-k">${t(lang, 'runtime')}</div></div>
+      <div class="inf">${nf('sysThroughput', 'inf-v')}<div class="inf-k">${t(lang, 'throughput')}</div></div>
+    </div>
+    <div class="info-row">
+      <div class="inf">${nf('battMosfetTemp', 'inf-v')}<div class="inf-k">${t(lang, 'mosfet')}</div></div>
+      <div class="inf"><div class="inf-v" id="sysBmsModel">--</div><div class="inf-k">${t(lang, 'bmsModel')}</div></div>
+      <div class="inf"><div class="inf-v" id="sysFirmware">--</div><div class="inf-k">${t(lang, 'firmware')}</div></div>
+      <div class="inf"><div class="inf-v" id="sysChemistry">LiFePO\u2084</div><div class="inf-k">${t(lang, 'chemistry')}</div></div>
+    </div>
   </div>
-        <div class="mid-row">
-      <div class="card" id="solarCard">
-        <h2 class="section-title">${t(lang, 'solarPanels')}</h2>
-        <div class="weather-hero">
-          <span id="wxEmoji" class="weather-hero-icon">🌤️</span>
-          <div class="weather-hero-body">
-            <div class="weather-hero-top">
-              <span id="wxCondition" class="weather-hero-condition">--</span>
-              <span id="wxTemp" class="weather-hero-temp">--</span>
-            </div>
-            <div class="weather-hero-sub"><span><span id="wxCloud">--</span> ${t(lang, 'cloud').toLowerCase()}&thinsp;·&thinsp;<span id="wxHumid">--</span> ${t(lang, 'humidity').toLowerCase()}</span><span id="wxSource" class="weather-hero-source"></span></div>
-          </div>
+
+  <div class="card" id="solarCard">
+    <h2 class="section-title">${t(lang, 'solarPanels')}</h2>
+    <div class="weather-hero">
+      <span id="wxEmoji" class="weather-hero-icon">${icon('cloud', { size: 28 })}</span>
+      <div class="weather-hero-body">
+        <div class="weather-hero-top">
+          <span id="wxCondition" class="weather-hero-condition">--</span>
+          <span id="wxTemp" class="weather-hero-temp">--</span>
         </div>
-        <div id="solActualWrap" style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap">
-          <span id="solActual" class="sol-output" style="color:var(--green)">-- W</span>
-          <span id="solActualLabel" style="font-size:13px;color:var(--text2)">${t(lang, 'actual')}</span>
-          <span id="solPerfChip" class="sol-perf-chip" style="display:none">--%</span>
-        </div>
-        <div id="solEstimatedWrap" style="display:flex;align-items:baseline;gap:12px;margin-top:4px;flex-wrap:wrap">
-          <span id="solOutput" style="font-size:20px;font-weight:700;color:var(--orange)">--- W</span>
-          <span style="font-size:13px;color:var(--text2)">${t(lang, 'estimated')}</span>
-        </div>
-        <div id="solGenWrap" style="display:flex;align-items:baseline;gap:8px;margin-top:4px;flex-wrap:wrap">
-          <span id="solTodayGen" style="font-size:15px;font-weight:600;color:var(--green)">--</span>
-          <span style="font-size:12px;color:var(--text3)">${t(lang, 'generatedToday')}</span>
-          <span style="font-size:12px;color:var(--text3)">&middot;</span>
-          <span id="solForecast" style="font-size:15px;font-weight:600;color:var(--text2)">--</span>
-          <span style="font-size:12px;color:var(--text3)">${t(lang, 'expected')}</span>
-        </div>
-        <div class="health-bar"><div class="health-fill" id="solDegFill"></div></div>
-        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;">
-          <span id="solHealthPct" style="color:var(--green)">--%</span>
-          <span id="solDegPct" style="color:var(--red)">--%</span>
-        </div>
-        <div class="stat-grid">
-          <div class="stat-item"><div class="stat-val" id="solRated">--</div><div class="stat-label">${t(lang, 'rated')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solInstalled">--</div><div class="stat-label">${t(lang, 'installed')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solAge">--</div><div class="stat-label">${t(lang, 'age')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solModel">--</div><div class="stat-label">${t(lang, 'model')}</div></div>
-        </div>
-        <div class="stat-grid">
-          <div class="stat-item"><div class="stat-val" id="solType">--</div><div class="stat-label">${t(lang, 'type')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solYr1">--</div><div class="stat-label">${t(lang, 'year1Loss')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solYrN">--</div><div class="stat-label">${t(lang, 'annualLoss')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solNextYr">--</div><div class="stat-label">${t(lang, 'nextYear')}</div></div>
-        </div>
-        <div class="stat-grid">
-          <div class="stat-item"><div class="stat-val" id="solSavedToday">--</div><div class="stat-label">${t(lang, 'savedToday')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solSavedMonth">--</div><div class="stat-label">${t(lang, 'savedMonth')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solSavedTotal">--</div><div class="stat-label">${t(lang, 'savedTotal')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solPeakPower">--</div><div class="stat-label">${t(lang, 'peakPower')}</div></div>
-        </div>
-        <div class="stat-grid">
-          <div class="stat-item"><div class="stat-val" id="solPerformance">--</div><div class="stat-label">${t(lang, 'performance')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solEfficiency">--</div><div class="stat-label">${t(lang, 'efficiency')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solSunHours">--</div><div class="stat-label">${t(lang, 'sunHours')}</div></div>
-          <div class="stat-item"><div class="stat-val" id="solPanelTemp">--</div><div class="stat-label">${t(lang, 'panelTemp')}</div></div>
-        </div>
+        <div class="weather-hero-sub"><span><span id="wxCloud">--</span> ${t(lang, 'cloud').toLowerCase()}&thinsp;\u00B7&thinsp;<span id="wxHumid">--</span> ${t(lang, 'humidity').toLowerCase()}</span><span id="wxSource" class="weather-hero-source"></span></div>
       </div>
-    <div class="card" id="controlsCard">
-      <h2 class="section-title">${t(lang, 'controls')}</h2>
-      <div class="ctrl" id="ctrlRowChg">
-        <div><div class="ctrl-name">${t(lang, 'ctrlCharging')}</div><div class="ctrl-desc">${t(lang, 'descCharging')}</div></div>
-        <div class="ctrl-actions">
-          <span class="ctrl-badge" id="chgBadge">--</span>
-          <label class="toggle"><input type="checkbox" id="chgToggle" checked><span class="slider"></span></label>
-        </div>
+    </div>
+    <div id="solActualWrap" class="sol-actual-row">
+      <span id="solActual" class="sol-output">
+        <number-flow id="solActualFlow"></number-flow><span id="solActualFlow-na" class="nf-na" hidden>\u2014</span>
+        <span id="solActualNight" class="sol-night">${icon('moon', { size: 20 })}<span id="solSunriseText"></span></span>
+      </span>
+      <span id="solActualLabel" class="sol-output-label">${t(lang, 'actual')}</span>
+      <span id="solPerfChip" class="sol-perf-chip" hidden></span>
+    </div>
+    <div id="solEstimatedWrap" class="sol-estimated-row">
+      ${nf('solOutput', 'sol-estimated')}
+      <span class="sol-output-label">${t(lang, 'estimated')}</span>
+    </div>
+    <div id="solGenWrap" class="sol-generated-row">
+      ${nf('solTodayGen', 'sol-generated-value')}
+      <span>${t(lang, 'generatedToday')}</span><span>\u00B7</span>
+      ${nf('solForecast', 'sol-generated-value')}
+      <span>${t(lang, 'expected')}</span>
+    </div>
+    <div class="health-bar"><div class="health-fill" id="solDegFill"></div></div>
+    <div class="sol-health-row">
+      ${nf('solHealthPct', 'sol-health-pct')}
+      ${nf('solDegPct', 'sol-deg-pct')}
+    </div>
+    <div class="stat-grid">
+      <div class="stat-item"><div class="stat-val" id="solRated">--</div><div class="stat-label">${t(lang, 'rated')}</div></div>
+      <div class="stat-item"><div class="stat-val" id="solInstalled">--</div><div class="stat-label">${t(lang, 'installed')}</div></div>
+      <div class="stat-item"><div class="stat-val" id="solAge">--</div><div class="stat-label">${t(lang, 'age')}</div></div>
+      <div class="stat-item"><div class="stat-val" id="solModel">--</div><div class="stat-label">${t(lang, 'model')}</div></div>
+    </div>
+    <div class="stat-grid">
+      <div class="stat-item"><div class="stat-val" id="solType">--</div><div class="stat-label">${t(lang, 'type')}</div></div>
+      <div class="stat-item"><div class="stat-val" id="solYr1">--</div><div class="stat-label">${t(lang, 'year1Loss')}</div></div>
+      <div class="stat-item"><div class="stat-val" id="solYrN">--</div><div class="stat-label">${t(lang, 'annualLoss')}</div></div>
+      <div class="stat-item">${nf('solNextYr', 'stat-val')}<div class="stat-label">${t(lang, 'nextYear')}</div></div>
+    </div>
+    <div class="stat-grid">
+      <div class="stat-item">${nf('solSavedToday', 'stat-val')}<div class="stat-label">${t(lang, 'savedToday')}</div></div>
+      <div class="stat-item">${nf('solSavedMonth', 'stat-val')}<div class="stat-label">${t(lang, 'savedMonth')}</div></div>
+      <div class="stat-item">${nf('solSavedTotal', 'stat-val')}<div class="stat-label">${t(lang, 'savedTotal')}</div></div>
+      <div class="stat-item">${nf('solPeakPower', 'stat-val')}<div class="stat-label">${t(lang, 'peakPower')}</div></div>
+    </div>
+    <div class="stat-grid">
+      <div class="stat-item"><div class="stat-val" id="solPerformance">--</div><div class="stat-label">${t(lang, 'performance')}</div></div>
+      <div class="stat-item"><div class="stat-val" id="solEfficiency">--</div><div class="stat-label">${t(lang, 'efficiency')}</div></div>
+      <div class="stat-item"><div class="stat-val" id="solSunHours">--</div><div class="stat-label">${t(lang, 'sunHours')}</div></div>
+      <div class="stat-item"><div class="stat-val" id="solPanelTemp">--</div><div class="stat-label">${t(lang, 'panelTemp')}</div></div>
+    </div>
+  </div>
+
+  <div class="card" id="controlsCard">
+    <h2 class="section-title">${t(lang, 'controls')}</h2>
+    <div class="ctrl" id="ctrlRowChg">
+      <div><div class="ctrl-name">${t(lang, 'ctrlCharging')}</div><div class="ctrl-desc">${t(lang, 'descCharging')}</div></div>
+      <div class="ctrl-actions">
+        <span class="ctrl-badge" id="chgBadge">--</span>
+        <label class="toggle"><input type="checkbox" id="chgToggle" checked><span class="slider"></span></label>
       </div>
-      <div class="ctrl" id="ctrlRowDischg">
-        <div><div class="ctrl-name">${t(lang, 'ctrlDischarging')}</div><div class="ctrl-desc">${t(lang, 'descDischarging')}</div></div>
-        <div class="ctrl-actions">
-          <span class="ctrl-badge" id="dischgBadge">--</span>
-          <label class="toggle"><input type="checkbox" id="dischgToggle" checked><span class="slider"></span></label>
-        </div>
+    </div>
+    <div class="ctrl" id="ctrlRowDischg">
+      <div><div class="ctrl-name">${t(lang, 'ctrlDischarging')}</div><div class="ctrl-desc">${t(lang, 'descDischarging')}</div></div>
+      <div class="ctrl-actions">
+        <span class="ctrl-badge" id="dischgBadge">--</span>
+        <label class="toggle"><input type="checkbox" id="dischgToggle" checked><span class="slider"></span></label>
       </div>
-      <div class="ctrl" id="ctrlRowGrid">
-        <div><div class="ctrl-name">${t(lang, 'ctrlGridInput')}</div><div class="ctrl-desc">${t(lang, 'descGridInput')}</div></div>
-        <div class="ctrl-actions">
-          <span class="ctrl-badge" id="gridBadge">--</span>
-          <label class="toggle"><input type="checkbox" id="gridToggle"><span class="slider"></span></label>
-        </div>
+    </div>
+    <div class="ctrl" id="ctrlRowGrid">
+      <div><div class="ctrl-name">${t(lang, 'ctrlGridInput')}</div><div class="ctrl-desc">${t(lang, 'descGridInput')}</div></div>
+      <div class="ctrl-actions">
+        <span class="ctrl-badge" id="gridBadge">--</span>
+        <label class="toggle"><input type="checkbox" id="gridToggle"><span class="slider"></span></label>
       </div>
-      <div class="ctrl" id="ctrlRowAbsorption">
-        <div><div class="ctrl-name">${t(lang, 'ctrlAbsorption')}</div><div class="ctrl-desc" id="absorptionDesc">${t(lang, 'absNotArmed')}</div><div class="ctrl-desc" id="absorptionDetails" style="font-size:0.78em;opacity:0.65;display:none"></div></div>
-        <div class="ctrl-actions">
-          <span class="ctrl-badge" id="absorptionBadge">--</span>
-          <label class="toggle"><input type="checkbox" id="absorptionToggle"><span class="slider"></span></label>
-        </div>
+    </div>
+    <div class="ctrl" id="ctrlRowAbsorption">
+      <div><div class="ctrl-name">${t(lang, 'ctrlAbsorption')}</div><div class="ctrl-desc" id="absorptionDesc">${t(lang, 'absNotArmed')}</div><div class="ctrl-desc" id="absorptionDetails" style="display:none"></div></div>
+      <div class="ctrl-actions">
+        <span class="ctrl-badge" id="absorptionBadge">--</span>
+        <label class="toggle"><input type="checkbox" id="absorptionToggle"><span class="slider"></span></label>
       </div>
-      <div class="ctrl" id="ctrlRowGridConnect">
-        <div><div class="ctrl-name">${t(lang, 'ctrlGridConnect')}</div><div class="ctrl-desc">${t(lang, 'descGridConnect')}</div></div>
-        <div class="ctrl-actions">
-          <div class="ctrl-stepper">
-            <button class="step-btn" id="gridConnectMinus">−</button>
-            <span id="gridConnectVal" class="step-val">--</span>
-            <button class="step-btn" id="gridConnectPlus">+</button>
-          </div>
-        </div>
-      </div>
-      <div class="ctrl" id="ctrlRowGridDisconnect">
-        <div><div class="ctrl-name">${t(lang, 'ctrlGridDisconnect')}</div><div class="ctrl-desc">${t(lang, 'descGridDisconnect')}</div></div>
-        <div class="ctrl-actions">
-          <div class="ctrl-stepper">
-            <button class="step-btn" id="gridDisconnectMinus">−</button>
-            <span id="gridDisconnectVal" class="step-val">--</span>
-            <button class="step-btn" id="gridDisconnectPlus">+</button>
-          </div>
-        </div>
-      </div>
-      <div class="ctrl" id="ctrlRowBalancer">
-        <div><div class="ctrl-name">${t(lang, 'ctrlBalancer')}</div><div class="ctrl-desc" id="balDesc">--</div></div>
-        <div class="ctrl-actions">
-          <span class="ctrl-badge" id="balBadge">--</span>
-          <div id="balSwitch" style="display:flex;align-items:center;gap:6px">
-            <span id="balSwitchLabel" style="font-size:12px;font-weight:600;color:var(--text2)">--</span>
-            <div id="balDot" style="width:8px;height:8px;border-radius:50%;background:var(--text3)"></div>
-          </div>
+    </div>
+    <div class="ctrl" id="ctrlRowGridConnect">
+      <div><div class="ctrl-name">${t(lang, 'ctrlGridConnect')}</div><div class="ctrl-desc">${t(lang, 'descGridConnect')}</div></div>
+      <div class="ctrl-actions">
+        <div class="ctrl-stepper">
+          <button type="button" class="step-btn" id="gridConnectMinus">${icon('minus', { size: 16 })}</button>
+          <span id="gridConnectVal" class="step-val">--</span>
+          <button type="button" class="step-btn" id="gridConnectPlus">${icon('plus', { size: 16 })}</button>
         </div>
       </div>
     </div>
+    <div class="ctrl" id="ctrlRowGridDisconnect">
+      <div><div class="ctrl-name">${t(lang, 'ctrlGridDisconnect')}</div><div class="ctrl-desc">${t(lang, 'descGridDisconnect')}</div></div>
+      <div class="ctrl-actions">
+        <div class="ctrl-stepper">
+          <button type="button" class="step-btn" id="gridDisconnectMinus">${icon('minus', { size: 16 })}</button>
+          <span id="gridDisconnectVal" class="step-val">--</span>
+          <button type="button" class="step-btn" id="gridDisconnectPlus">${icon('plus', { size: 16 })}</button>
         </div>
-  <div class="card" id="chartsCard" style="margin-bottom:16px">
+      </div>
+    </div>
+    <div class="ctrl" id="ctrlRowBalancer">
+      <div><div class="ctrl-name">${t(lang, 'ctrlBalancer')}</div><div class="ctrl-desc" id="balDesc">--</div></div>
+      <div class="ctrl-actions">
+        <span class="ctrl-badge" id="balBadge">--</span>
+        <div id="balSwitch" class="bal-switch-row">
+          <span id="balSwitchLabel" class="bal-switch-label">--</span>
+          <div id="balDot" class="bal-dot"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="cellsCard">
+    <div class="cells-grid">
+      <section id="pack1Card">
+        <h2 class="cells-pack-title">${t(lang, 'cellsC1C8')}</h2>
+        <div class="cells-pack-head"><span>${t(lang, 'temperature')}</span><span class="cells-pack-temp">${nf('pack1Temp', 'cells-pack-temp')}</span></div>
+        <div id="pack1"></div>
+      </section>
+      <section id="pack2Card">
+        <h2 class="cells-pack-title">${t(lang, 'cellsC9C16')}</h2>
+        <div class="cells-pack-head"><span>${t(lang, 'temperature')}</span><span class="cells-pack-temp">${nf('pack2Temp', 'cells-pack-temp')}</span></div>
+        <div id="pack2"></div>
+      </section>
+    </div>
+    <div class="bal-panel">
+      <div id="balIndicator" class="bal-indicator" style="display:none">
+        <span id="balSrc">C1</span> <span class="cell-tag high">${icon('arrow-up', { size: 12 })}</span>
+        <span class="bal-arrow">\u2192</span><span class="bal-arrow">\u2192</span><span class="bal-arrow">\u2192</span>
+        <span class="bal-arrow">\u21C4</span>
+        <span class="bal-arrow">\u2192</span><span class="bal-arrow">\u2192</span><span class="bal-arrow">\u2192</span>
+        <span id="balDst">C12</span> <span class="cell-tag low">${icon('arrow-down', { size: 12 })}</span>
+      </div>
+      <div id="balStatus" class="bal-status">
+        <span class="bal-delta">\u0394 <number-flow id="balStatusFlow"></number-flow><span id="balStatusFlow-na" class="nf-na" hidden>\u2014</span><span id="balStatusSuffix"></span></span>
+        <span id="balTrend" class="delta-trend"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="chartsCard">
     <h2 class="section-title">${t(lang, 'analytics')}</h2>
-    <div class="chart-tabs" id="chartTabs">
-      <button class="chart-tab active" data-range="Live">${t(lang, 'tabLive')}</button>
-      <button class="chart-tab" data-range="1D">${t(lang, 'tabYesterday')}</button>
-      <button class="chart-tab" data-range="7D">${t(lang, 'tab7Days')}</button>
-      <button class="chart-tab" data-range="30D">${t(lang, 'tab30Days')}</button>
+    <div class="chart-tabs" id="chartTabs" role="tablist" aria-label="${t(lang, 'analytics')}">
+      <span class="chart-tab-pill" aria-hidden="true"></span>
+      <button type="button" class="chart-tab active" role="tab" aria-selected="true" data-range="Live">${t(lang, 'tabLive')}</button>
+      <button type="button" class="chart-tab" role="tab" aria-selected="false" data-range="1D">${t(lang, 'tabYesterday')}</button>
+      <button type="button" class="chart-tab" role="tab" aria-selected="false" data-range="7D">${t(lang, 'tab7Days')}</button>
+      <button type="button" class="chart-tab" role="tab" aria-selected="false" data-range="30D">${t(lang, 'tab30Days')}</button>
     </div>
     <div class="chart-grid">
-      <div class="chart-wrap">
+      <div class="chart-wrap chart-wrap--power">
         <div class="chart-title">${t(lang, 'chartPower')}</div>
         <div class="chart-value"><span id="pwrVal">--</span></div>
         <canvas id="chartPower"></canvas>
       </div>
-      <div class="chart-wrap">
+      <div class="chart-wrap chart-wrap--soc">
         <div class="chart-title">${t(lang, 'chartBatterySOC')}</div>
         <div class="chart-value"><span id="socVal">--</span></div>
         <canvas id="chartSOC"></canvas>
       </div>
-      <div class="chart-wrap">
+      <div class="chart-wrap chart-wrap--solar">
         <div class="chart-title">${t(lang, 'chartSolar')}</div>
         <div class="chart-value"><span id="solVal">--</span></div>
         <canvas id="chartSolar"></canvas>
-        <div style="display:flex;gap:12px;margin-top:6px;font-size:11px;">
-          <span style="color:var(--green);font-weight:600;">&#9632; ${t(lang, 'legendActual')}</span>
-          <span id="solarOverlayLabel" style="color:var(--orange);font-weight:600;">&#9632; ${t(lang, 'legendEstimated')}</span>
+        <div class="chart-legend">
+          <span class="chart-legend-item legend-actual"><i class="legend-swatch" aria-hidden="true"></i>${t(lang, 'legendActual')}</span>
+          <span id="solarOverlayItem" class="chart-legend-item legend-estimated"><i class="legend-swatch" aria-hidden="true"></i><span id="solarOverlayLabel">${t(lang, 'legendEstimated')}</span></span>
         </div>
       </div>
     </div>
   </div>
-  <div class="card" style="margin-bottom:16px">
-    <div class="cells-grid">
-      <div id="pack1Card">
-        <h2 class="section-title">${t(lang, 'cellsC1C8')}</h2>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <span style="font-size:12px;color:var(--text2)">${t(lang, 'temperature')}</span>
-          <span id="pack1Temp" style="font-size:14px;font-weight:600">-- \u00B0C</span>
-        </div>
-        <div id="pack1"></div>
-      </div>
-      <div id="pack2Card" style="border-left:1px solid var(--glass-border);padding-left:24px">
-        <h2 class="section-title">${t(lang, 'cellsC9C16')}</h2>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <span style="font-size:12px;color:var(--text2)">${t(lang, 'temperature')}</span>
-          <span id="pack2Temp" style="font-size:14px;font-weight:600">-- \u00B0C</span>
-        </div>
-        <div id="pack2"></div>
-      </div>
-    </div>
-    <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--glass-border)">
-      <div id="balIndicator" style="text-align:center;font-size:14px;font-weight:600;color:var(--orange);display:none">
-        <span id="balSrc">C1</span> <span style="color:var(--red)">\u25B2</span> <span class="bal-arrow">\u2192</span> <span class="bal-arrow">\u2192</span> <span class="bal-arrow">\u2192</span> <span style="color:var(--text3)">\u21C4</span> <span class="bal-arrow">\u2192</span> <span class="bal-arrow">\u2192</span> <span class="bal-arrow">\u2192</span> <span id="balDst">C12</span> <span style="color:var(--green)">\u25BC</span>
-      </div>
-      <div id="balStatus" style="display:flex;align-items:center;justify-content:center;gap:6px;text-align:center;font-size:13px;font-weight:600;color:var(--text2)">
-        <span id="balStatusText"></span><span id="balTrend" class="delta-trend"></span>
-      </div>
-    </div>
-  </div>
-</div>
+
+  <div class="grid-meta" id="gridInfo" style="display:none"><span id="gridVoltDisp">--</span><span id="gridFreqDisp">--</span></div>
 </div>`;
-  }
-
-  // ============ ANIMATION ENGINE ============
-  // ============ P7: Centralized Animation Loop ============
-  _animateValue(el, from, to, duration, formatter) {
-    if (!el) return;
-    if (from === to) {
-      if (el.textContent === '--' || el.textContent === '') el.textContent = formatter(to);
-      return;
-    }
-    if (Math.abs(to - from) < 0.01) { el.textContent = formatter(to); return; }
-
-    // Cancel any existing animation for this element
-    for (let i = this._animations.length - 1; i >= 0; i--) {
-      if (this._animations[i].el === el) {
-        this._animations[i].done = true;
-        this._animations.splice(i, 1);
-      }
-    }
-
-    this._animations.push({ el, from, to, duration, formatter, start: performance.now(), done: false });
-    if (!this._animRafId) this._animRafId = requestAnimationFrame((t) => this._animationLoop(t));
-  }
-
-  _animationLoop(now) {
-    this._animRafId = null;
-    const len = this._animations.length;
-    for (let i = len - 1; i >= 0; i--) {
-      const a = this._animations[i];
-      if (a.done) { this._animations.splice(i, 1); continue; }
-      const t = Math.min((now - a.start) / a.duration, 1);
-      const eased = 1 - Math.pow(1 - t, 3);
-      a.el.textContent = a.formatter(a.from + (a.to - a.from) * eased);
-      if (t < 1) continue;
-      // Animation complete — flash effect
-      this._animations.splice(i, 1);
-      a.el.classList.remove('val-flash');
-      requestAnimationFrame(() => {
-        a.el.classList.add('val-flash');
-      });
-      const _cleanFlash = () => a.el.classList.remove('val-flash');
-      const _flashTimer = setTimeout(_cleanFlash, 1000);
-      a.el._flashTimer = _flashTimer;
-      a.el.addEventListener('animationend', () => { clearTimeout(a.el._flashTimer); _cleanFlash(); a.el._flashTimer = null; }, { once: true, passive: true });
-    }
-    if (this._animations.length > 0) {
-      this._animRafId = requestAnimationFrame((t) => this._animationLoop(t));
-    }
-  }
-
-  _cancelAllAnimations() {
-    if (this._animRafId) { cancelAnimationFrame(this._animRafId); this._animRafId = null; }
-    for (const a of this._animations) {
-      a.done = true;
-      if (a.el._flashTimer) { clearTimeout(a.el._flashTimer); a.el._flashTimer = null; }
-    }
-    this._animations = [];
   }
 
   // ============ UI UPDATE DISPATCHER ============
@@ -920,13 +901,11 @@ class SolarDashboard extends HTMLElement {
 
       if (eid === E.TEMP1) {
         const el = root.getElementById('pack1Temp');
-        if (unavail) el.textContent = '--';
-        else { const old = parseFloat(el.textContent) || 0; this._animateValue(el, old, parseFloat(val), 600, v => v.toFixed(1) + ' \u00B0C'); }
+        setFlow(el, unavail ? null : parseFloat(val), flowSpec('temp1'), lang);
       }
       if (eid === E.TEMP2) {
         const el = root.getElementById('pack2Temp');
-        if (unavail) el.textContent = '--';
-        else { const old = parseFloat(el.textContent) || 0; this._animateValue(el, old, parseFloat(val), 600, v => v.toFixed(1) + ' \u00B0C'); }
+        setFlow(el, unavail ? null : parseFloat(val), flowSpec('temp1'), lang);
       }
       if (eid === E.BAL_SWITCH || eid === E.BALANCING) {
         const switchOn = this._bridge.getStrVal(E.BAL_SWITCH) === 'on';
@@ -1043,18 +1022,17 @@ class SolarDashboard extends HTMLElement {
     const battSpec = this._bridge.battSpec;
     const now = new Date();
 
+    const lang = this._bridge._hass?.language || 'en';
     const r = 80, circ = 2 * Math.PI * r;
     const ring = this._els.battRing;
     const capDot = this._els.battCapDot;
+    const socEl = this._els.battSOC;
+    setFlow(socEl, soc, flowSpec('pct0'), lang);
     if (soc != null) {
-      const socEl = this._els.battSOC;
-      const oldSoc = parseFloat(socEl.textContent) || 0;
-      this._animateValue(socEl, oldSoc, soc, 600, v => Math.round(v) + '%');
-      const color = soc < 20 ? 'var(--red)' : soc < 40 ? 'var(--orange)' : 'var(--green)';
-      const glow = soc < 20 ? 'var(--red-glow)' : soc < 40 ? 'var(--orange-glow)' : 'var(--green-glow)';
+      const color = soc < 20 ? 'var(--danger)' : soc < 40 ? 'var(--warning)' : 'var(--positive)';
       ring.style.strokeDasharray = `${circ * soc / 100} ${circ}`;
       ring.style.stroke = color;
-      socEl.style.filter = `drop-shadow(0 0 8px ${glow})`;
+      socEl.style.color = color;
       if (capDot) {
         if (soc > 0) {
           const angle = (soc / 100) * 2 * Math.PI - Math.PI / 2;
@@ -1063,7 +1041,6 @@ class SolarDashboard extends HTMLElement {
           capDot.setAttribute('cx', cx.toFixed(2));
           capDot.setAttribute('cy', cy.toFixed(2));
           capDot.style.fill = color;
-          capDot.style.filter = 'drop-shadow(0 0 6px ' + color + ')';
           capDot.style.opacity = '1';
         } else {
           capDot.style.opacity = '0';
@@ -1080,62 +1057,41 @@ class SolarDashboard extends HTMLElement {
           const a1 = (connectSoc / 100) * 2 * Math.PI - Math.PI / 2;
           const x1 = 100 + 73 * Math.cos(a1), y1 = 100 + 73 * Math.sin(a1);
           const x2 = 100 + 87 * Math.cos(a1), y2 = 100 + 87 * Math.sin(a1);
-          svgTicks += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="batt-threshold-tick" stroke="var(--orange, #ff9f0a)" stroke-width="2.5" opacity="0.85"/>`;
+          svgTicks += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="batt-threshold-tick" stroke="var(--warning)" stroke-width="2.5" opacity="0.85"/>`;
         }
         if (disconnectSoc > 0 && disconnectSoc < 100) {
           const a2 = (disconnectSoc / 100) * 2 * Math.PI - Math.PI / 2;
           const x1 = 100 + 73 * Math.cos(a2), y1 = 100 + 73 * Math.sin(a2);
           const x2 = 100 + 87 * Math.cos(a2), y2 = 100 + 87 * Math.sin(a2);
-          svgTicks += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="batt-threshold-tick" stroke="var(--blue, #0a84ff)" stroke-width="2.5" opacity="0.85"/>`;
+          svgTicks += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="batt-threshold-tick" stroke="var(--flow-grid)" stroke-width="2.5" opacity="0.85"/>`;
         }
         if (threshGroup.innerHTML !== svgTicks) threshGroup.innerHTML = svgTicks;
       }
     } else {
-      this._els.battSOC.textContent = '--%';
-      this._els.battSOC.style.filter = 'none';
       ring.style.strokeDasharray = `0 ${circ}`;
-      ring.style.stroke = 'var(--secondary-text)';
+      ring.style.stroke = 'var(--text2)';
       if (capDot) capDot.style.opacity = '0';
     }
 
     const cur = current || 0;
     // I15: Derive idle threshold from battery capacity (0.5% of fullAh)
     const idleThreshold = 0.005 * (this._bridge.battSpec?.fullAh || 100);
-    const lang = this._bridge._hass?.language || 'en';
     const status = cur > idleThreshold ? t(lang, 'charging') : cur < -idleThreshold ? t(lang, 'discharging') : t(lang, 'idle');
-    const statusColor = status === t(lang, 'charging') ? 'var(--green)' : status === t(lang, 'discharging') ? 'var(--red)' : 'var(--text2)';
+    const statusColor = status === t(lang, 'charging') ? 'var(--positive)' : status === t(lang, 'discharging') ? 'var(--danger)' : 'var(--text2)';
     this._els.battStatus.textContent = status;
     this._els.battStatus.style.color = statusColor;
     this._els.battStatusDot.style.background = statusColor;
 
-    if (voltage != null) {
-      const el = this._els.battVolt;
-      this._animateValue(el, parseFloat(el.textContent) || 0, voltage, 600, v => v.toFixed(2) + ' V');
-    } else this._els.battVolt.textContent = '--';
-
-    if (current != null) {
-      const el = this._els.battCurr;
-      this._animateValue(el, parseFloat(el.textContent) || 0, Math.abs(current), 600, v => v.toFixed(2) + ' A');
-    } else this._els.battCurr.textContent = '--';
+    setFlow(this._els.battVolt, voltage, flowSpec('v2'), lang);
+    setFlow(this._els.battCurr, current == null ? null : Math.abs(current), flowSpec('a2'), lang);
 
     const chgPower = snap.chgPower;
     const dischgPower = snap.dischgPower;
     const battPower = chgPower > 0 ? chgPower : dischgPower > 0 ? dischgPower : power != null ? Math.abs(power) : null;
-    if (battPower != null) {
-      const el = this._els.battPow;
-      this._animateValue(el, parseFloat(el.textContent) || 0, battPower, 600, v => Math.round(v) + ' W');
-    } else this._els.battPow.textContent = '--';
+    setFlow(this._els.battPow, battPower, flowSpec('w0'), lang);
 
-    if (remaining != null) {
-      const el = this._els.battAh;
-      this._animateValue(el, parseFloat(el.textContent) || 0, remaining, 600, v => v.toFixed(2) + ' Ah');
-    } else this._els.battAh.textContent = '--';
-
-    // Energy
-    const energyEl = this._els.battEnergy;
-    if (remaining > 0 && voltage > 0) {
-      this._animateValue(energyEl, parseFloat(energyEl.textContent) || 0, remaining * voltage / 1000, 600, v => v.toFixed(2) + ' kWh');
-    } else energyEl.textContent = '--';
+    setFlow(this._els.battAh, remaining, flowSpec('ah2'), lang);
+    setFlow(this._els.battEnergy, remaining > 0 && voltage > 0 ? remaining * voltage / 1000 : null, flowSpec('kwh2'), lang);
 
     // Time to empty/full
     let tte = '--';
@@ -1175,7 +1131,7 @@ class SolarDashboard extends HTMLElement {
     if (solarActual > this._peakPowerToday) {
       this._peakPowerToday = solarActual;
       const peakEl = this.shadowRoot.getElementById('solPeakPower');
-      if (peakEl) peakEl.textContent = this._peakPowerToday.toLocaleString() + ' W';
+      if (peakEl) setFlow(peakEl, this._peakPowerToday, flowSpec('w0'), lang);
     }
 
     // Track sun hours — count unique hours where solar output > 10% of rated
@@ -1197,48 +1153,37 @@ class SolarDashboard extends HTMLElement {
       }
     }
 
-    const solActualEl = this._els.solActual;
-    if (solarActual == null) solActualEl.textContent = '—';
-    else this._animateValue(solActualEl, parseFloat(solActualEl.textContent) || 0, solarActual, 600, v => Math.round(v) + ' W');
+    setFlow(this._els.solActualFlow, solarActual, flowSpec('w0'), lang);
 
     // System info updates
     const cycles = snap.cycles;
-    if (cycles != null) {
-      const el = this._els.sysCycles;
-      const old = parseFloat(el.textContent) || 0;
-      this._animateValue(el, old, cycles, 600, v => {
-        const rate = this._cycleRatePerDay;
-        return Math.round(v) + (rate != null ? ` (${rate}/d)` : '');
-      });
-    }
+    setFlow(this._els.sysCycles, cycles, flowSpec('count0', {
+      suffix: cycles != null && this._cycleRatePerDay != null ? ` (${this._cycleRatePerDay}/d)` : '',
+    }), lang);
 
     const runtime = this._bridge.getStrVal(E.RUNTIME);
     this._els.sysRuntime.textContent = runtime ?? '--';
 
     const throughput = snap.throughput;
     if (throughput != null) {
-      const el = this._els.sysThroughput;
       const nomV = this._bridge.battSpec?.nomV || 52;
       const throughputKwh = throughput * nomV / 1000;
-      const old = parseFloat(el.textContent) || 0;
-      this._animateValue(el, old, throughputKwh, 600, v => Math.round(v) + ' kWh (' + Math.round(throughput) + ' Ah)');
-    }
+      setFlow(this._els.sysThroughput, throughputKwh, flowSpec('count0', {
+        suffix: ` kWh (${Math.round(throughput)} Ah)`,
+      }), lang);
+    } else setFlow(this._els.sysThroughput, null, flowSpec('count0'), lang);
 
     const minCellV = snap.minCellV;
     if (minCellV != null) {
-      const el = this._els.sysMinCell;
-      const old = parseFloat(el.textContent) || 0;
       const cellNum = parseInt(this._bridge.getStrVal(E.MIN_V_CELL)) || '?';
-      this._animateValue(el, old, minCellV, 600, v => v.toFixed(3) + ' V (C' + cellNum + ')');
-    } else this._els.sysMinCell.textContent = '-- V';
+      setFlow(this._els.sysMinCell, minCellV, flowSpec('v3', { suffix: ` V (C${cellNum})` }), lang);
+    } else setFlow(this._els.sysMinCell, null, flowSpec('v3'), lang);
 
     const maxCellV = snap.maxCellV;
     if (maxCellV != null) {
-      const el = this._els.sysMaxCell;
-      const old = parseFloat(el.textContent) || 0;
       const cellNum = parseInt(this._bridge.getStrVal(E.MAX_V_CELL)) || '?';
-      this._animateValue(el, old, maxCellV, 600, v => v.toFixed(3) + ' V (C' + cellNum + ')');
-    } else this._els.sysMaxCell.textContent = '-- V';
+      setFlow(this._els.sysMaxCell, maxCellV, flowSpec('v3', { suffix: ` V (C${cellNum})` }), lang);
+    } else setFlow(this._els.sysMaxCell, null, flowSpec('v3'), lang);
 
     const firmware = this._bridge.getStrVal(E.FIRMWARE);
     if (this._els.sysFirmware) this._els.sysFirmware.textContent = firmware ? firmware.replace(/[^\x20-\x7E]/g, '').replace(/_+/g, ' ').trim() : '--';
@@ -1250,12 +1195,7 @@ class SolarDashboard extends HTMLElement {
       if (this._els.sysBmsModel) this._els.sysBmsModel.textContent = m ? m[0] : c;
     } else if (this._els.sysBmsModel) this._els.sysBmsModel.textContent = '--';
 
-    const mosfetTemp = snap.mosfetTemp;
-    if (mosfetTemp != null) {
-      const el = this._els.battMosfetTemp;
-      const old = parseFloat(el.textContent) || 0;
-      this._animateValue(el, old, mosfetTemp, 600, v => v.toFixed(1) + ' \u00B0C');
-    } else if (this._els.battMosfetTemp) this._els.battMosfetTemp.textContent = '--';
+    setFlow(this._els.battMosfetTemp, snap.mosfetTemp, flowSpec('temp1'), lang);
 
     // Dynamic battery specs
     const strings = snap.strings;
@@ -1263,17 +1203,15 @@ class SolarDashboard extends HTMLElement {
       this._bridge.battSpec.strings = strings;
       this._bridge.battSpec.nomV = strings * this._bridge.battSpec.voltsPerCell;
       if (this._els.sysConfig) this._els.sysConfig.textContent = strings + 'S';
-      const nomEl = this._els.sysNominal;
-      const oldNom = parseFloat(nomEl.textContent) || 0;
-      this._animateValue(nomEl, oldNom, this._bridge.battSpec.nomV, 600, v => v.toFixed(1) + ' V');
+      setFlow(this._els.sysNominal, this._bridge.battSpec.nomV, flowSpec('v1'), lang);
+    } else {
+      setFlow(this._els.sysNominal, null, flowSpec('v1'), lang);
     }
 
     if (remaining > 0 && soc > 10) {
       this._bridge.battSpec.fullAh = Math.round(remaining / (soc / 100));
-      const capEl = this._els.sysCapacity;
-      const oldCap = parseFloat(capEl.textContent) || 0;
-      this._animateValue(capEl, oldCap, this._bridge.battSpec.fullAh, 600, v => Math.round(v) + ' Ah');
     }
+    setFlow(this._els.sysCapacity, this._bridge.battSpec.fullAh, flowSpec('ah0'), lang);
 
     // Update chemistry display
     const chemEl = this._els.sysChemistry;
@@ -1310,11 +1248,11 @@ class SolarDashboard extends HTMLElement {
       const pwrEl = this._els.pwrVal;
       const socEl = this._els.socVal;
       const solEl = this._els.solVal;
-      // Power shows discharging power only
+      // Power shows discharging power; a measured zero is shown as 0 W, not unknown.
       if (pwrEl) {
-        const dischargeVal = dischgPower > 0 ? dischgPower : (power != null && power < -0.5 ? Math.abs(power) : null);
-        if (dischargeVal != null && dischargeVal > 0.5) pwrEl.textContent = Math.round(dischargeVal) + ' W';
-        else pwrEl.textContent = '--';
+        const hasPower = dischgPower != null || chgPower != null || power != null;
+        const dischargeVal = dischgPower > 0 ? dischgPower : (power != null && power < -0.5 ? Math.abs(power) : 0);
+        pwrEl.textContent = hasPower ? Math.round(dischargeVal) + ' W' : '--';
       }
       if (socEl && soc != null) socEl.textContent = Math.round(soc) + '%';
       // Solar follows the measured PV source used by the 3D overview.
@@ -1376,7 +1314,7 @@ class SolarDashboard extends HTMLElement {
     if (!state) { this.shadowRoot.getElementById('skyQuality').textContent=t(this._bridge._hass?.language || 'en', 'locationUnavailable'); return; }
     this._world.setSky(state);
     this.shadowRoot.getElementById('skySummary').textContent=`${t(lang, 'sun')} ${state.sun.elevationDeg.toFixed(1)}° · ${t(lang, 'moon')} ${Math.round(state.moon.illumination*100)}%`;
-    this.shadowRoot.getElementById('skyQuality').textContent=`${t(lang, 'observerSky')} · ${t(lang, 'weather')} ${t(lang, 'quality_' + snapshot.quality)}`;
+    this.shadowRoot.getElementById('skyQuality').textContent=`${t(lang, 'observerSky')} · ${t(lang, 'quality_' + snapshot.quality)}`;
   }
 
   // ============ SOLAR UPDATE ============
@@ -1551,116 +1489,65 @@ class SolarDashboard extends HTMLElement {
   _updateSolarEstimate() {
     if (!this._solarEngineReady || !this._engine) return;
     const root = this.shadowRoot;
+    const lang = this._bridge._hass?.language || 'en';
     const now = new Date();
     const sunPos = this._engine.getPosition(now);
     const isDay = sunPos.elevation > 0;
+    const solOutput = root.getElementById('solOutput');
+    const solForecast = root.getElementById('solForecast');
+    const solActualEl = root.getElementById('solActual');
+    const actualLabel = root.getElementById('solActualLabel');
+    const estWrap = root.getElementById('solEstimatedWrap');
+    const perfChip = root.getElementById('solPerfChip');
 
-    // Night: skip expensive solar math, animate to 0
     if (!isDay) {
       this._wasDay = false;
       this._cachedForecastKWh = 0;
       this._lastForecastHour = -1;
       this._panelTemp = this._weatherAmbientC != null ? this._weatherAmbientC : null;
-      const solOutput = root.getElementById('solOutput');
-      if (solOutput) {
-        this._animateValue(solOutput, parseFloat(solOutput.textContent) || 0, 0, 600, v => Math.round(v) + ' W');
-      }
-      const solForecast = root.getElementById('solForecast');
-      if (solForecast) {
-        this._animateValue(solForecast, parseFloat(solForecast.textContent) || 0, 0, 600, v => v.toFixed(1) + ' kWh');
-      }
-      // Night empty state: replace -- W with moon icon + sunrise time
-      const solActualEl = root.getElementById('solActual');
-      if (solActualEl && !solActualEl.classList.contains('sol-output-empty') && !this._fadeTimeout) {
-        const isEmpty = solActualEl.textContent.includes('--');
-        if (isEmpty) {
-          // Fade out current content
-          solActualEl.style.opacity = '0';
-          // Fade out estimated row
-          const estWrap = root.getElementById('solEstimatedWrap');
-          if (estWrap) {
-            estWrap.style.transition = 'opacity 0.3s ease';
-            estWrap.style.opacity = '0';
-          }
-          this._fadeTimeout = setTimeout(() => {
-            solActualEl.classList.add('sol-output-empty');
-            const nextRise = this._getNextSunrise();
-            const lang = this._bridge._hass?.language || 'en';
-            solActualEl.innerHTML = `<span class="moon-icon">🌙</span><span class="sunrise-time">${t(lang, 'resumesAt')} ${nextRise}</span><span class="sunrise-sub">Sun below horizon</span>`;
-            // Center the actual row and hide its label
-            const actualWrap = root.getElementById('solActualWrap');
-            if (actualWrap) actualWrap.style.justifyContent = 'center';
-            const actualLabel = root.getElementById('solActualLabel');
-            if (actualLabel) actualLabel.style.display = 'none';
-            // Fade in night content
-            solActualEl.style.opacity = '1';
-            this._fadeTimeout = null;
-          }, 300);
-        }
-      }
+      setFlow(solOutput, 0, flowSpec('w0'), lang);
+      setFlow(solForecast, 0, flowSpec('kwh1'), lang);
+      solActualEl?.classList.add('sol-output-empty');
+      const sunrise = root.getElementById('solSunriseText');
+      if (sunrise) sunrise.textContent = `${t(lang, 'resumesAt')} ${this._getNextSunrise()}`;
+      if (actualLabel) actualLabel.style.display = 'none';
+      if (estWrap) estWrap.style.display = 'none';
+      if (perfChip) perfChip.hidden = true;
       return;
     }
 
-    // Day: full solar math pipeline
     if (!this._wasDay) {
-      this._lastForecastHour = -1; // reset on sunrise
+      this._lastForecastHour = -1;
       this._peakPowerToday = 0;
       this._sunHourSet = new Set();
       this._sunHoursToday = 0;
     }
     this._wasDay = true;
-    // Clear night empty state if it was active
-    const solActualDayEl = root.getElementById('solActual');
-    if (solActualDayEl && solActualDayEl.classList.contains('sol-output-empty') && !this._fadeTimeout) {
-      // Fade out night content
-      solActualDayEl.style.opacity = '0';
-      this._fadeTimeout = setTimeout(() => {
-        solActualDayEl.classList.remove('sol-output-empty');
-        solActualDayEl.innerHTML = '-- W';
-        solActualDayEl.style.color = 'var(--green)';
-        // Restore actual row layout
-        const actualWrap = root.getElementById('solActualWrap');
-        if (actualWrap) actualWrap.style.justifyContent = '';
-        const actualLabel = root.getElementById('solActualLabel');
-        if (actualLabel) actualLabel.style.display = '';
-        // Show estimated row again
-        const estWrap = root.getElementById('solEstimatedWrap');
-        if (estWrap) estWrap.style.opacity = '1';
-        // Fade in day content
-        solActualDayEl.style.opacity = '1';
-        this._fadeTimeout = null;
-      }, 300);
-    }
+    solActualEl?.classList.remove('sol-output-empty');
+    if (actualLabel) actualLabel.style.display = '';
+    if (estWrap) estWrap.style.display = '';
     const panelConfig = this._getPanelConfig();
     this._engine.getDegradationInfo(now, panelConfig);
     const result = this._engine.calcSolarOutput(now, panelConfig, (1 - this._weatherCloudFactor) * 100, this._weatherAmbientC);
     this._panelTemp = result.panelTemp != null ? result.panelTemp : null;
     this._solarEstimatedWatts = result.watts;
 
-    // Performance %: actual vs estimated
     if (result.watts > 0 && this._solarActualWatts > 0) {
       this._performancePct = (this._solarActualWatts / result.watts) * 100;
     }
-    // Efficiency %: actual vs rated capacity
     const ratedTotal = panelConfig.count * panelConfig.ratedWatts;
     if (ratedTotal > 0 && this._solarActualWatts > 0) {
       this._efficiencyPct = (this._solarActualWatts / ratedTotal) * 100;
     }
 
-    const solOutput = root.getElementById('solOutput');
-    if (solOutput) {
-      this._animateValue(solOutput, parseFloat(solOutput.textContent) || 0, result.watts, 600, v => Math.round(v) + ' W');
-    }
+    setFlow(solOutput, result.watts, flowSpec('w0'), lang);
 
     const currentHour = now.getHours();
     if (currentHour !== this._lastForecastHour) {
       this._lastForecastHour = currentHour;
       this._cachedForecastKWh = this._engine.calcDailyForecast(now, panelConfig, (1 - this._weatherCloudFactor) * 100, this._weatherAmbientC);
     }
-    const solForecast = root.getElementById('solForecast');
-    if (solForecast) {
-      this._animateValue(solForecast, parseFloat(solForecast.textContent) || 0, this._cachedForecastKWh, 600, v => v.toFixed(1) + ' kWh');
-    }
+    setFlow(solForecast, this._cachedForecastKWh, flowSpec('kwh1'), lang);
   }
 
   _getNextSunrise() {
@@ -1674,18 +1561,19 @@ class SolarDashboard extends HTMLElement {
   _updateSolarUI() {
     if (!this._engine) return;
     const root = this.shadowRoot;
+    const lang = this._bridge._hass?.language || 'en';
     const now = new Date();
     const panelConfig = this._getPanelConfig();
     const s = this._engine.getDegradationInfo(now, panelConfig);
 
     const healthEl = root.getElementById('solHealthPct');
-    if (healthEl) this._animateValue(healthEl, parseFloat(healthEl.textContent) || 0, s.healthPct, 600, v => v.toFixed(1) + '%');
+    if (healthEl) setFlow(healthEl, s.healthPct, flowSpec('pct1'), lang);
 
     const fillEl = root.getElementById('solDegFill');
     if (fillEl) fillEl.style.width = s.healthPct + '%';
 
     const degEl = root.getElementById('solDegPct');
-    if (degEl) this._animateValue(degEl, parseFloat(degEl.textContent.replace('\u2212', '')) || 0, s.degradationPct, 600, v => '\u2212' + v.toFixed(1) + '%');
+    if (degEl) setFlow(degEl, s.degradationPct, flowSpec('pct1', { prefix: '\u2212' }), lang);
 
     root.getElementById('solInstalled').textContent = s.installStr;
     root.getElementById('solAge').textContent = s.ageStr;
@@ -1696,40 +1584,32 @@ class SolarDashboard extends HTMLElement {
     root.getElementById('solYrN').textContent = '\u2212' + (s.annualLoss * 100).toFixed(1) + '%/yr';
 
     const nextYrEl = root.getElementById('solNextYr');
-    if (nextYrEl) this._animateValue(nextYrEl, parseFloat(nextYrEl.textContent) || 0, s.nextYrW, 600, v => Math.round(v) + ' W');
+    if (nextYrEl) setFlow(nextYrEl, s.nextYrW, flowSpec('w0'), lang);
 
-    // Money saved + peak + performance + efficiency + sun hours + panel temp
     const savedToday = this._todayIn * this._energyPrice;
     const throughput = this._bridge.getVal(this._bridge.E.THROUGHPUT) || 0;
     const nomV = this._bridge.battSpec?.nomV || 51.2;
     const savedTotal = (throughput * nomV / 1000) * this._energyPrice;
 
-    // Monthly savings: delta from month-start throughput (fetched from HA history)
-    let monthKwh = this._todayIn; // fallback: today only
+    let monthKwh = this._todayIn;
     if (this._monthStartThroughput != null) {
       const monthAh = throughput - this._monthStartThroughput;
       monthKwh = monthAh * nomV / 1000;
     }
     const savedMonth = monthKwh * this._energyPrice;
 
-    // Without a configured tariff the price is 0; show unavailable rather than a misleading zero saving.
     for (const [id, value] of [['solSavedToday', savedToday], ['solSavedMonth', savedMonth], ['solSavedTotal', savedTotal]]) {
       const el = root.getElementById(id);
-      if (!el) continue;
-      if (!this._energyPrice) { el.textContent = '--'; continue; }
-      this._animateValue(el, parseFloat(el.textContent.replace(/[^0-9.-]/g, '')) || 0, value, 600, v => this._currencySymbol + Math.round(v).toLocaleString());
+      if (el) setFlow(el, this._energyPrice ? value : null, flowSpec('money0', { prefix: this._currencySymbol }), lang);
     }
     const peakPowerEl = root.getElementById('solPeakPower');
-    if (peakPowerEl) this._animateValue(peakPowerEl, parseFloat(peakPowerEl.textContent) || 0, this._peakPowerToday, 600, v => Math.round(v).toLocaleString() + ' W');
+    if (peakPowerEl) setFlow(peakPowerEl, this._peakPowerToday, flowSpec('w0'), lang);
     const isNight = !this._wasDay;
-    
-    // Use historical efficiency/performance/sun hours if available, otherwise calculate from live data
-    const pc = this._getPanelConfig();
-    const ratedTotal = pc.count * pc.ratedWatts;
+
     let perfVal = this._performancePct || 0;
     let effVal = this._efficiencyPct || 0;
+    const ratedTotal = panelConfig.count * panelConfig.ratedWatts;
     if (!isNight) {
-      // Only update from live data if no historical value
       if (perfVal === 0 && this._solarEstimatedWatts > 0 && this._solarActualWatts > 0) {
         perfVal = (this._solarActualWatts / this._solarEstimatedWatts) * 100;
       }
@@ -1737,10 +1617,10 @@ class SolarDashboard extends HTMLElement {
         effVal = (this._solarActualWatts / ratedTotal) * 100;
       }
     }
-    
+
     const performanceEl = root.getElementById('solPerformance');
     if (performanceEl) {
-      performanceEl.textContent = isNight ? '\u{1F319}' : perfVal.toFixed(0) + '%';
+      performanceEl.innerHTML = isNight ? icon('moon', { size: 16 }) : perfVal.toFixed(0) + '%';
       performanceEl.classList.toggle('night-icon', isNight);
     }
     const solPerfChip = root.getElementById('solPerfChip');
@@ -1748,28 +1628,28 @@ class SolarDashboard extends HTMLElement {
       if (!isNight && this._solarEstimatedWatts > 50 && this._solarActualWatts > 10) {
         const ratio = (this._solarActualWatts / this._solarEstimatedWatts) * 100;
         const cls = ratio >= 90 ? 'optimal' : ratio >= 70 ? 'moderate' : 'low';
-        const label = ratio >= 90 ? 'Optimal' : ratio >= 70 ? 'Moderate' : 'Low';
-        solPerfChip.textContent = `\u26A1 ${Math.round(ratio)}% ${label}`;
+        const label = t(lang, cls);
+        solPerfChip.innerHTML = `${icon('zap', { size: 14 })}<span>${Math.round(ratio)}% ${label}</span>`;
         solPerfChip.className = `sol-perf-chip ${cls}`;
-        solPerfChip.style.display = 'inline-flex';
+        solPerfChip.hidden = false;
       } else {
-        solPerfChip.style.display = 'none';
+        solPerfChip.hidden = true;
       }
     }
     const efficiencyEl = root.getElementById('solEfficiency');
     if (efficiencyEl) {
-      efficiencyEl.textContent = isNight ? '\u{1F319}' : effVal.toFixed(1) + '%';
+      efficiencyEl.innerHTML = isNight ? icon('moon', { size: 16 }) : effVal.toFixed(1) + '%';
       efficiencyEl.classList.toggle('night-icon', isNight);
     }
     const sunHoursEl = root.getElementById('solSunHours');
     if (sunHoursEl) {
-      sunHoursEl.textContent = isNight ? '\u{1F319}' : (this._sunHoursToday || 0) + 'h';
+      sunHoursEl.innerHTML = isNight ? icon('moon', { size: 16 }) : (this._sunHoursToday || 0) + 'h';
       sunHoursEl.classList.toggle('night-icon', isNight);
     }
     const panelTempEl = root.getElementById('solPanelTemp');
     if (panelTempEl) {
       if (isNight) {
-        panelTempEl.textContent = '\u{1F319}';
+        panelTempEl.innerHTML = icon('moon', { size: 16 });
         panelTempEl.classList.add('night-icon');
       } else {
         panelTempEl.textContent = this._panelTemp != null ? Math.round(this._panelTemp) + '\u00B0C' : '--';
@@ -1826,12 +1706,12 @@ class SolarDashboard extends HTMLElement {
       const pct = Math.max(2, Math.min(100, ((v - vmin) / (vmax - vmin || 0.001)) * 100));
       const row = rows[gi];
       row.dataset.cellIndex = String(globalI); row.tabIndex = 0;
-      row.setAttribute('aria-label', `Cell ${globalI + 1}, ${Number(v).toFixed(3)} volts`);
+      row.setAttribute('aria-label', `C${globalI + 1} \u00B7 ${Number(v).toFixed(3)} V`);
       const isHigh = globalI === globalMaxI;
       const isLow = globalI === globalMinI;
       const wantClass = isHigh ? 'cell-row-item cell-high' : isLow ? 'cell-row-item cell-low' : 'cell-row-item';
       if (row.className !== wantClass) row.className = wantClass;
-      const tag = isHigh ? '<span class="cell-tag high">\u25B2</span>' : isLow ? '<span class="cell-tag low">\u25BC</span>' : '';
+      const tag = isHigh ? `<span class="cell-tag high">${icon('arrow-up', { size: 12 })}</span>` : isLow ? `<span class="cell-tag low">${icon('arrow-down', { size: 12 })}</span>` : '';
       const idEl = row.querySelector('.cell-id');
       const newId = `C${startIdx + gi}${tag}`;
       // NB3: Compare textContent (reliable) instead of innerHTML (fragile due to browser normalization)
@@ -1843,7 +1723,7 @@ class SolarDashboard extends HTMLElement {
       }
       row.querySelector('.cell-bar').style.width = pct + '%';
       const cellValEl = row.querySelector('.cell-val');
-      this._animateValue(cellValEl, parseFloat(cellValEl.textContent) || 0, v, 600, val => val.toFixed(3) + ' V');
+      cellValEl.textContent = Number(v).toFixed(3) + ' V';
       if (!row._wired) {
         row._wired = true;
         row.addEventListener('pointerenter', () => {
@@ -1908,32 +1788,33 @@ class SolarDashboard extends HTMLElement {
       // Show balancing indicator
       root.getElementById('balSrc').textContent = 'C' + (maxI + 1);
       root.getElementById('balDst').textContent = 'C' + (minI + 1);
-      root.getElementById('balIndicator').style.display = 'block';
+      root.getElementById('balIndicator').style.display = 'flex';
     } else {
       root.getElementById('balIndicator').style.display = 'none';
     }
 
     this._world?.setCellStates({ voltages, minCell: minI, maxCell: maxI, balancing });
 
-    const balStatusTextEl = root.getElementById('balStatusText') || root.getElementById('balStatus');
+    const balFlow = root.getElementById('balStatusFlow');
+    const balSuffix = root.getElementById('balStatusSuffix');
     const balTrendEl = root.getElementById('balTrend');
-    const oldDelta = parseFloat(balStatusTextEl.textContent.replace(/[^0-9.]/g, '')) || 0;
     const suffix = balancing ? t(lang, 'mVBalancing') : t(lang, 'mV');
-    this._animateValue(balStatusTextEl, oldDelta, delta, 600, v => `\u0394 ${Math.round(v)}${suffix}`);
+    setFlow(balFlow, delta, flowSpec('count0'), lang);
+    if (balSuffix) balSuffix.textContent = suffix;
     if (balTrendEl) {
       if (this._lastBalDelta != null) {
         if (delta < this._lastBalDelta - 0.5) {
-          balTrendEl.textContent = '\u2193';
+          balTrendEl.innerHTML = icon('arrow-down', { size: 14 });
           balTrendEl.className = 'delta-trend closing';
         } else if (delta > this._lastBalDelta + 0.5) {
-          balTrendEl.textContent = '\u2191';
+          balTrendEl.innerHTML = icon('arrow-up', { size: 14 });
           balTrendEl.className = 'delta-trend widening';
         } else {
-          balTrendEl.textContent = '\u2194';
+          balTrendEl.innerHTML = icon('arrow-right', { size: 14 });
           balTrendEl.className = 'delta-trend stable';
         }
       } else {
-        balTrendEl.textContent = '';
+        balTrendEl.innerHTML = '';
       }
     }
     this._lastBalDelta = delta;
@@ -2026,18 +1907,13 @@ class SolarDashboard extends HTMLElement {
     } catch (e) { console.warn('[Solar] Today In/Out fetch failed', e); }
 
     if(lifecycle?.aborted)return;
+    const lang = this._bridge._hass?.language || 'en';
     // _todayIn / _todayOut are kWh
-    const inEl = root.getElementById('battTodayIn');
-    this._animateValue(inEl, parseFloat(inEl.textContent) || 0, this._todayIn, 600, v => v.toFixed(2) + ' kWh');
-    const outEl = root.getElementById('battTodayOut');
-    this._animateValue(outEl, parseFloat(outEl.textContent) || 0, this._todayOut, 600, v => v.toFixed(2) + ' kWh');
+    setFlow(root.getElementById('battTodayIn'), this._todayIn, flowSpec('kwh2'), lang);
+    setFlow(root.getElementById('battTodayOut'), this._todayOut, flowSpec('kwh2'), lang);
 
     // PV generation includes power consumed directly by the home.
-    const solTodayEl = root.getElementById('solTodayGen');
-    if (solTodayEl) {
-      if(this._todaySolar==null)solTodayEl.textContent='—';
-      else this._animateValue(solTodayEl, parseFloat(solTodayEl.textContent) || 0, this._todaySolar, 600, v => v.toFixed(1) + ' kWh');
-    }
+    setFlow(root.getElementById('solTodayGen'), this._todaySolar ?? null, flowSpec('kwh1'), lang);
   }
 
   // ============ CLOCK ============
@@ -2045,10 +1921,11 @@ class SolarDashboard extends HTMLElement {
     const el = this.shadowRoot.getElementById('clock');
     if (el) {
       if (!this._clockFormatter) {
-        this._clockFormatter = new Intl.DateTimeFormat('en-IN', {
+        const lang = this._bridge._hass?.language || 'en';
+        this._clockFormatter = new Intl.DateTimeFormat(lang, {
           timeZone: this._bridge.timezone,
           weekday: 'short', day: 'numeric', month: 'short',
-          hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true,
+          hour: '2-digit', minute: '2-digit', second: '2-digit',
         });
       }
       el.textContent = this._clockFormatter.format(new Date());
@@ -2136,17 +2013,21 @@ class SolarDashboard extends HTMLElement {
               const out = this._engine.calcSolarOutput(d.t, panelConfig, cloudPct, ambientC);
               return out.watts;
             });
-            overlayLabel = t(lang, 'west');
+            overlayLabel = t(lang, 'legendEstimated');
           }
           this._charts.drawChart(canvases.solar, [
-            { points: actualPts, color: 'rgb(34,197,94)', label: 'W', fill: true },
-            { points: overlayPts, color: 'rgb(249,115,22)', label: overlayLabel, fill: false },
+            { points: actualPts, color: this._charts.seriesColor('solar'), label: 'W', fill: true },
+            { points: overlayPts, color: this._charts.seriesColor('estimated'), label: overlayLabel, fill: false },
           ], { minY: 0, xLabel: solarResult.timeXLabel(solarResult.powerData), yFormat: v => Math.round(v) + ' W' }, true);
+          const overlayItem = root.getElementById('solarOverlayItem');
           const overlayLabelEl = root.getElementById('solarOverlayLabel');
-          if (overlayLabelEl) overlayLabelEl.textContent = '\u25A0 ' + (is30D ? t(lang, 'sevenDAvg') : t(lang, 'estimated'));
+          if (overlayItem) overlayItem.hidden = false;
+          if (overlayLabelEl) overlayLabelEl.textContent = overlayLabel;
         } else {
+          const overlayItem = root.getElementById('solarOverlayItem');
+          if (overlayItem) overlayItem.hidden = true;
           this._charts.drawChart(canvases.solar, [
-            { points: actualPts, color: 'rgb(34,197,94)', label: 'W', fill: true },
+            { points: actualPts, color: this._charts.seriesColor('solar'), label: 'W', fill: true },
           ], { minY: 0, xLabel: solarResult.timeXLabel(solarResult.powerData), yFormat: v => Math.round(v) + ' W' }, true);
         }
         this._charts.attachCrosshair(canvases.solar);
@@ -2163,12 +2044,6 @@ class SolarDashboard extends HTMLElement {
       soc:         this._bridge.getVal(E.SOC),
     };
     this._updateChartValues(snap);
-
-    // Pulse chart values
-    ['pwrVal', 'socVal', 'solVal'].forEach(id => {
-      const el = root.getElementById(id);
-      if (el) { el.classList.remove('chart-value-pulse'); void el.offsetWidth; el.classList.add('chart-value-pulse'); }
-    });
   }
 
   // ============ CYCLE RATE ============

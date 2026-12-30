@@ -1,30 +1,29 @@
 # Solar Dashboard for Home Assistant
 
-A real-time solar monitoring dashboard for Home Assistant, built as a HACS-compatible custom panel. Displays battery status (JK BMS, JBD, Daly, and more), solar generation forecasts (NOAA-based), weather-reactive backgrounds, and historical charts -- all in a single full-page panel.
-
-![Solar Dashboard (dark theme)](images/screenshot-dark.png)
-
-*Dark theme — live powerflow, battery pack info, and solar estimates*
+A real-time solar monitoring dashboard for Home Assistant, built as a HACS-compatible custom panel. It combines a live 3D architectural model of your home with a calm telemetry HUD: battery state (JK BMS, JBD, Daly, BatMON and more), solar generation forecasts (NOAA-based), a sky and weather scene driven by local observations, historical charts and hardware controls — all in one full-page panel.
 
 ![Solar Dashboard (light theme)](images/screenshot-light.png)
 
-*Light theme*
+*Light theme — 3D command center with KPI strip, inspector and analytics dock*
+
+![Solar Dashboard (dark theme)](images/screenshot-dark.png)
+
+*Dark theme — quiet warm-neutral surfaces with one accent*
 
 ## Features
 
-- Auto-discovering BMS monitoring — works with JK, JBD, Daly, BatMON and other integrations (no hardcoded entity IDs)
-- Battery Hero radial gauge with real-time glowing endpoint tracking, state-reactive color shifts, and frosted status pill
-- Powerflow card: Minimalist circular energy hub (Solar → Home ← Battery + Grid) with fluid animated flow particles and floating live wattage telemetry
-- Zero-jitter tabular typography and optimized 60fps numerical animations
-- NOAA/Meeus solar position, irradiance, and weather-adjusted generation forecasts
-- Live weather effects: rain, snow, fog, lightning, and clouds — all wind-reactive and intensity-scaled
-- Real-time sun and moon discs with elevation-based colour, phase brightness, and cloud occlusion
-- Twilight phase transitions (civil → nautical → astronomical) and golden hour overlay
-- Star field with spectral colour variance, aurora, planets, Milky Way, and ISS pass rendering
-- Auto-discovering grid power sensors (SolarEdge, Enphase, GoodWe, Sungrow, and more — no configuration needed)
-- Canvas charts with crosshair/tooltip (Live, Yesterday, 7D, 30D)
-- Dark and light themes, glassmorphism styling, responsive layout
-- Native HA integration via `hass` object — no tokens or manual WebSocket setup required
+- **3D architectural command center** — a stylized miniature of your home with a cutaway Energy Room, 16S battery rack, inverter, utility pylon and dynamic rooftop solar array driven by your HA panel helpers
+- **Auto-discovering BMS monitoring** — works with JK, JBD, Daly, BatMON and other integrations (no hardcoded entity IDs)
+- **Battery inspector** — radial SOC gauge with threshold ticks and leading cap dot, live power/voltage/current/energy readings, pack details, cell balancing and controls
+- **Cells & controls** — C1–C16 cell voltages with outlier highlighting and two-way hover sync with the 3D rack; charging, discharging, grid input, top balancing and SOC steppers with optimistic feedback
+- **Unified sky & astronomy** — NOAA/Meeus solar position plus Astronomy Engine ephemerides drive the sun, moon phase, stars, planets, shadows and live ISS marker; time comes from Home Assistant, not the theme
+- **Weather-reactive 3D scene** — wind-driven rain, snow, sleet and hail with roof/plinth collision, seven cloud profiles, fog, lightning flashes and condition-gated rainbows; unknown or stale weather stays explicitly unknown
+- **Analytics dock** — canvas charts with crosshair/tooltip for Live, Yesterday, 7 Days and 30 Days ranges (Power, Battery SOC, Solar actual vs estimated)
+- **Rolling telemetry numbers** — live readouts render with `number-flow` digit animation, locale-aware formatting, accessible values and reduced-motion support
+- **Auto-discovering grid sensors** — SolarEdge, Enphase, GoodWe, Sungrow, SMA, Victron and more; import-only flow rules (no grid charging, no export)
+- **20 locales, dark/light themes, container-responsive layout** — docked inspector on desktop, overlay on tablet, drag-dismiss bottom sheet on mobile; 12px minimum type and keyboard shortcuts (1–6, C, A, Esc)
+- **24/7 kiosk mindset** — adaptive frame pacing, WebGL context loss/restore handling, visibility/freeze pausing and clean remount disposal
+- **Native HA integration** via the `hass` object — no tokens or manual WebSocket setup required
 
 ## Prerequisites
 
@@ -214,19 +213,22 @@ The dashboard reads from these entity groups:
 
 ## Development
 
-Build from source:
-
 ```bash
 # Install dependencies
 npm install
 
-# Build the bundle
+# Run the unit tests
+npm test
+
+# Build the single-file bundle (output: dist/solar-dashboard.js)
 npm run build
 
-# Output: dist/solar-dashboard.js
+# Local source harness with synthetic Home Assistant fixtures (no live calls)
+node dev/serve.mjs
+# → http://127.0.0.1:49629/
 ```
 
-The project uses Rollup to bundle the ES modules in `src/` into a single distributable file.
+The project uses Rollup to bundle the ES modules in `src/` into a single distributable file. The development harness (`dev/`) uses import maps so the same source modules can be verified without a build; `dev/capture.html` and `dev/frame.html` render the component at fixed viewport sizes for screenshot and container-layout checks.
 
 ### Source Structure
 
@@ -240,12 +242,19 @@ src/
   energy-state.js       # Power balance routing and domain invariant validation
   controls.js           # Optimistic hardware controls and step bounds
   charts.js             # Canvas charting with animated datasets & crosshair tooltips
+  flow.js               # number-flow binding and null/fallback handling
+  flow-format.js        # Pure numeric formatting specs for live readouts
+  icons.js              # One inline line-icon set and weather icon mapping
+  motion.js             # Shared easing curve and durations (CSS + JS)
+  hud-state.js          # Pure inspector selection rules
+  chart-utils.js        # Adaptive chart label spacing
   i18n.js               # Multi-language translations across 20 locales
+  i18n-weather.js       # Weather, provenance and HUD labels merged into i18n
   hud/
-    hud-template.js     # Glassmorphic Tactical Command Center HUD layout & inspector
-    hud-styles.js       # Full-bleed HUD styles, panel mode, responsive breakpoints
+    hud-template.js     # HUD shell, weather popover, inspector, analytics dock, events
+    hud-styles.js       # Design tokens, container-query layout, inspector & chart styles
   scene/
-    world-scene.js      # Three.js 3D orchestration, camera presets & fly-to easing
+    world-scene.js      # Three.js orchestration, camera presets & fly-to easing
     sky-state.js        # Ephemeris-driven celestial positions and sky parameters
     sky-environment.js  # 3D celestial sphere, 4-way theme matrix, moon terminator & mist
     weather-effects.js  # Atmospheric lighting, cloud archetypes, rain/hail/sleet
@@ -258,5 +267,5 @@ src/
 ## Licenses & Attribution
 
 - **Application Code**: Licensed under the [MIT License](LICENSE). Copyright (c) 2026 Kiran J.
-- **Third-Party Libraries**: [Three.js](https://threejs.org/) (MIT) and [Astronomy Engine](https://github.com/cosinekitty/astronomy) (MIT).
+- **Third-Party Libraries**: [Three.js](https://threejs.org/) (MIT), [Astronomy Engine](https://github.com/cosinekitty/astronomy) (MIT), [NumberFlow](https://github.com/barvian/number-flow) (MIT) and [bezier-easing](https://github.com/gre/bezier-easing) (MIT).
 - **Bundled Star Catalogue**: Derived from the [HYG Database v4.1](https://github.com/astronexus/HYG-Database) (David Nash / Astronexus), licensed under [Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)](https://creativecommons.org/licenses/by-sa/4.0/). See [`NOTICE`](NOTICE) for full attribution and modification details.

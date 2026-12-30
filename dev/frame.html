@@ -1,0 +1,18 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Solar Dashboard — frame capture</title>
+<style>html,body{margin:0;padding:0;background:#f4f1ea;overflow:hidden}iframe{border:0;display:block;transform-origin:0 0}</style></head>
+<body><iframe id="frame"></iframe>
+<script>
+const p = new URLSearchParams(location.search);
+const w = Number(p.get('w') || 1440), h = Number(p.get('h') || 900);
+const f = document.getElementById('frame');
+f.width = w; f.height = h;
+const scale = Number(p.get('scale') || Math.min(1, innerWidth / w, innerHeight / h));
+f.style.width = w + 'px'; f.style.height = h + 'px';
+f.style.transform = 'scale(' + scale + ')';
+document.body.style.width = (w * scale) + 'px';
+document.body.style.height = (h * scale) + 'px';
+const q = new URLSearchParams(p);
+for (const k of ['w', 'h', 'scale']) q.delete(k);
+f.src = '/dev/capture.html' + (q.toString() ? '?' + q.toString() : '');
+</script></body></html>
