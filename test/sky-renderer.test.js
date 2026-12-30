@@ -56,14 +56,14 @@ test('4-way setTheme updates correctly across dark/light and day/night',()=>{
   sky.setTheme('dark');
   sky.setState(nightState);
   assert.equal(sky.uniforms.theme.value, 0);
-  assert.equal(ambient.color.getHexString(), '1a2436');
-  assert.equal(ambient.intensity, 0.28);
+  assert.equal(ambient.color.getHexString(), '839bc6');
+  assert.equal(ambient.intensity, 0.9);
 
-  // 4. Light + Night (cohesive twilight-slate/indigo, not pitch-black)
+  // 4. Light + Night (cohesive twilight-slate/indigo, readable against light HUD)
   sky.setTheme('light');
   assert.equal(sky.uniforms.theme.value, 1);
-  assert.equal(ambient.color.getHexString(), '3a4f6e');
-  assert.equal(ambient.intensity, 0.52);
+  assert.equal(ambient.color.getHexString(), '7b90b8');
+  assert.equal(ambient.intensity, 0.85);
 
   sky.dispose();
 });

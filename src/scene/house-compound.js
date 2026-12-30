@@ -1,4 +1,4 @@
-import { Group, Mesh, MeshStandardMaterial, BoxGeometry, SphereGeometry, CylinderGeometry, InstancedMesh, Object3D, Vector3, CatmullRomCurve3, TubeGeometry, MeshBasicMaterial, LineSegments, EdgesGeometry, LineBasicMaterial } from 'three';
+import { Group, Mesh, MeshStandardMaterial, BoxGeometry, SphereGeometry, CylinderGeometry, InstancedMesh, Object3D, Vector3, CatmullRomCurve3, TubeGeometry, MeshBasicMaterial, LineSegments, EdgesGeometry, LineBasicMaterial, PointLight } from 'three';
 
 export function normalizePanelConfig(input = {}) {
   const value = (key, fallback, min, max) => Number.isFinite(input[key]) ? Math.max(min, Math.min(max, input[key])) : fallback;
@@ -37,6 +37,13 @@ export function createHouseCompound({ panelConfig }) {
   const stone = mat('#e9e6db'), trim = mat('#f6f4e9'), timber = mat('#ac8764'), dark = mat('#40575b');
   const glazing = mat('#839fa0', { transparent: true, opacity: .55, metalness: .15, roughness: .22 });
   const windows = mat('#b9bda8', { emissive: '#ffb85c', emissiveIntensity: .02 });
+  let nightFactor = 0;
+  const cellBaseIntensity = () => .1 + nightFactor * .28;
+  const cellOutlierIntensity = () => .55 + nightFactor * .2;
+  // Warm spill from the lit windows onto the deck and facade (no shadow cost).
+  const nightLight = new PointLight('#ffb85c', 0, 14, 2);
+  nightLight.position.set(-1.6, 1.9, 2.6);
+  group.add(nightLight);
 
   function box(w, h, d, x, y, z, material, parent = group, zone) {
     const mesh = new Mesh(new BoxGeometry(w, h, d), material);
@@ -241,6 +248,7 @@ export function createHouseCompound({ panelConfig }) {
     inverterLeds,
     gridBeacon,
     arcMesh,
+    nightLight,
     setCutaway(progress) {
       roof.position.y = progress * 1.8;
       roof.traverse(mesh => {
@@ -254,7 +262,7 @@ export function createHouseCompound({ panelConfig }) {
     },
     highlightCell(index) {
       cells.forEach((cell, i) => {
-        cell.material.emissiveIntensity = i === index ? 1 : .1;
+        cell.material.emissiveIntensity = i === index ? 1 : (cell.userData.outlier ? cellOutlierIntensity() : cellBaseIntensity());
       });
     },
     setCellStates({ voltages = [], minCell = null, maxCell = null, balancing = false } = {}) {
@@ -262,15 +270,18 @@ export function createHouseCompound({ panelConfig }) {
         if (i === maxCell) {
           cell.material.color.set('#c25c54');
           cell.material.emissive.set('#b33f38');
-          cell.material.emissiveIntensity = .55;
+          cell.userData.outlier = true;
+          cell.material.emissiveIntensity = cellOutlierIntensity();
         } else if (i === minCell) {
           cell.material.color.set('#4b8e9e');
           cell.material.emissive.set('#337485');
-          cell.material.emissiveIntensity = .55;
+          cell.userData.outlier = true;
+          cell.material.emissiveIntensity = cellOutlierIntensity();
         } else {
           cell.material.color.set('#529676');
           cell.material.emissive.set('#3e7d5f');
-          cell.material.emissiveIntensity = .1;
+          cell.userData.outlier = false;
+          cell.material.emissiveIntensity = cellBaseIntensity();
         }
       });
 
@@ -320,10 +331,19 @@ export function createHouseCompound({ panelConfig }) {
       }
     },
     setNight(isNight, homeW = 0, sunElevationDeg = -10) {
-      // Gate interior window glow by dusk factor * home load
+      // Gate interior window glow and warm spill by dusk factor * home load
       const dusk = Math.max(0, Math.min(1, (-sunElevationDeg + 6) / 12));
       const load = Math.min(1, Math.max(.1, (homeW || 500) / 2500));
+      nightFactor = isNight ? dusk : 0;
       windows.emissiveIntensity = isNight ? (dusk * (.18 + .72 * load)) : .02;
+      nightLight.intensity = nightFactor * (6 + 12 * load);
+      // Subtle cool sheen keeps the PV array and equipment readable under moonless skyglow.
+      panels.material.emissive.set('#2b5670');
+      panels.material.emissiveIntensity = nightFactor * .22;
+      packLight.material.emissiveIntensity = .3 + nightFactor * .45;
+      cells.forEach(cell => {
+        cell.material.emissiveIntensity = cell.userData.outlier ? cellOutlierIntensity() : cellBaseIntensity();
+      });
     },
     dispose() {
       disposeObject(group);

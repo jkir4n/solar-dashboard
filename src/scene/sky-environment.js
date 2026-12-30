@@ -179,10 +179,10 @@ export class SkyEnvironment {
         this.ambient.groundColor?.set('#cfd7c7');
         this.ambient.intensity = .45 + day * 1.5;
       } else {
-        // light + night: cohesive twilight-slate/indigo architectural scene
-        this.ambient.color.set('#3a4f6e');
-        this.ambient.groundColor?.set('#273142');
-        this.ambient.intensity = .52;
+        // light + night: cool skyglow keeps the architectural miniature readable against the light HUD
+        this.ambient.color.set('#7b90b8');
+        this.ambient.groundColor?.set('#36435a');
+        this.ambient.intensity = .85;
       }
     } else {
       if (day > .3) {
@@ -190,10 +190,10 @@ export class SkyEnvironment {
         this.ambient.groundColor?.set('#8a9280');
         this.ambient.intensity = .28 + day * 1.8;
       } else {
-        // dark + night: deep astronomical night stage
-        this.ambient.color.set('#1a2436');
-        this.ambient.groundColor?.set('#080d15');
-        this.ambient.intensity = .28;
+        // dark + night: moonless skyglow keeps materials and equipment legible without faking daylight
+        this.ambient.color.set('#839bc6');
+        this.ambient.groundColor?.set('#263248');
+        this.ambient.intensity = .9;
       }
     }
 

@@ -53,14 +53,18 @@ export class WorldScene {
     this.controls.target.set(0, 1.2, 0);
     this.controls.update();
 
+    this.theme = 'dark';
     this.ambient = new HemisphereLight('#e7eff4', '#a29b84', 2.2);
     this.light = new DirectionalLight('#fff1d4', 2.8);
     this.light.position.set(-8, 13, 6);
+    // Moonless night readability fill: cool skyglow from the open side, no shadows, off in daylight.
+    this.fillLight = new DirectionalLight('#a9c2e8', 0);
+    this.fillLight.position.set(-9, 11, 12);
     this.light.castShadow = true;
     Object.assign(this.light.shadow.camera, { left: -15, right: 15, top: 15, bottom: -15, near: 1, far: 70 });
     this.light.shadow.mapSize.set(1024, 1024);
     this.light.shadow.normalBias = .03;
-    this.scene.add(this.ambient, this.light, this.light.target);
+    this.scene.add(this.ambient, this.light, this.light.target, this.fillLight);
 
     this.sky = new SkyEnvironment(this.scene, this.light, this.ambient);
     this.conduits = createEnergyConduits();
@@ -172,15 +176,24 @@ export class WorldScene {
     this.house.setCellStates(cellData);
   }
 
+  _updateNightFill() {
+    const elev = this.skyState?.sun?.elevationDeg ?? 20;
+    const night = Math.max(0, Math.min(1, (-elev - 2) / 10));
+    this.fillLight.intensity = night * (this.theme === 'light' ? 0.45 : 0.65);
+  }
+
   setSky(state) {
+    this.skyState = state;
     this.sky?.setState(state);
     this.house.setNight(state.sun?.elevationDeg < 0, this.energy?.homeW, state.sun?.elevationDeg);
+    this._updateNightFill();
   }
 
   setTheme(theme) {
     this.theme = theme;
     this.sky?.setTheme(theme);
     this.conduits.setTheme(theme);
+    this._updateNightFill();
   }
 
   setPanelConfig(input) {
