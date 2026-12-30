@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.67.0 (2026-12-30)
+
+### Features
+- Refine command center HUD, responsive inspector and motion
+
+
 ## v0.66.1 (2026-11-04)
 
 ### Bug Fixes
