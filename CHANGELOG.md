@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.67.2 (2026-12-30)
+
+### Bug Fixes
+- Prefer Google Weather by attribution and provider metadata
+
+
 ## v0.67.1 (2026-12-30)
 
 ### Bug Fixes
